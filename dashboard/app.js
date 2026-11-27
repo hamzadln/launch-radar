@@ -114,6 +114,8 @@
 
   // ---- masthead and kpis -----------------------------------------
 
+  // The header carries only provenance. Everything that argues for the board's quality
+  // belongs in the proof bar, where it reads as one comparison rather than six claims.
   function renderMeta() {
     var meta = document.getElementById('meta');
     var pairs = [
@@ -123,59 +125,59 @@
       ['Protocols', String(D.protocol_count)]
     ];
     for (var i = 0; i < pairs.length; i += 1) {
-      meta.appendChild(el('dt', null, pairs[i][0]));
-      meta.appendChild(el('dd', null, pairs[i][1]));
+      var pair = el('span');
+      pair.appendChild(document.createTextNode(pairs[i][0] + ' '));
+      pair.appendChild(el('b', null, pairs[i][1]));
+      meta.appendChild(pair);
     }
   }
 
-  function renderKpis() {
-    var strip = document.getElementById('kpis');
+  // The proof bar: the four facts a reader needs before trusting a rank, each stated
+  // as the model's number against the flat-multiple baseline it beat.
+  function renderProof() {
+    var strip = document.getElementById('proof');
     var held = CAL.held_out;
     var better = held.model_error_factor < held.baseline_error_factor;
-    var cards = [
+    var facts = [
       {
         label: 'On the board',
         value: String(D.board_size),
-        note: D.early_size + ' early, ' + D.watchlist_size + ' of them watchlisted',
-        tone: 'accent'
+        vs: D.early_size + ' early, ' + D.watchlist_size + ' watchlisted',
+        tone: ''
       },
       {
         label: 'Watchlist covered',
         value: D.watchlist_size + '/' + D.watchlist_size,
-        note: 'every slug the snapshot names',
-        tone: 'gold'
-      },
-      {
-        label: 'Already trading',
-        value: String(D.live_size),
-        note: 'kept off the board: the market prices them',
-        tone: 'violet'
+        vs: 'every slug the snapshot names',
+        tone: ''
       },
       {
         label: 'Held-out error',
         value: 'x' + held.model_error_factor.toFixed(2),
-        note: 'against x' + held.baseline_error_factor.toFixed(2) + ' for a flat multiple',
-        tone: better ? 'accent' : 'gold'
+        vs: 'against x' + held.baseline_error_factor.toFixed(2) + ' flat',
+        tone: better ? 'accent' : ''
       },
       {
         label: 'Rank agreement',
         value: held.model_rank_agreement.toFixed(3),
-        note: 'against ' + held.baseline_rank_agreement.toFixed(3) + ' for a flat multiple',
+        vs: 'against ' + held.baseline_rank_agreement.toFixed(3) + ' flat',
         tone: 'accent'
       },
       {
         label: 'Token peers',
         value: String(CAL.peer_count),
-        note: 'the multiples are fitted on these',
-        tone: 'gold'
+        vs: 'the fit runs on these',
+        tone: ''
       }
     ];
-    for (var i = 0; i < cards.length; i += 1) {
-      var card = el('div', 'kpi');
-      card.appendChild(el('span', 'kpi-label', cards[i].label));
-      card.appendChild(el('span', 'kpi-value ' + cards[i].tone, cards[i].value));
-      card.appendChild(el('span', 'kpi-note', cards[i].note));
-      strip.appendChild(card);
+    for (var i = 0; i < facts.length; i += 1) {
+      var cell = el('div');
+      cell.appendChild(el('dt', null, facts[i].label));
+      var dd = el('dd', facts[i].tone ? facts[i].tone : null);
+      dd.appendChild(document.createTextNode(facts[i].value));
+      dd.appendChild(el('span', 'vs', facts[i].vs));
+      cell.appendChild(dd);
+      strip.appendChild(cell);
     }
   }
 
@@ -222,27 +224,39 @@
     for (var i = 0; i < rows.length; i += 1) {
       var row = rows[i];
       var tr = el('tr');
-      if (state.open === row.slug) tr.className = 'is-open';
-      tr.appendChild(cell(row, row.rank, 'rank'));
+      if (row.on_watchlist) tr.className = 'wl';
+      if (state.open === row.slug) tr.className += ' is-open';
+      tr.appendChild(cell(row, row.rank, 'rank col-rank'));
 
-      var name = el('td', 'name');
-      var strong = el('b', null, row.name);
-      name.appendChild(strong);
-      if (row.on_watchlist) name.appendChild(el('span', 'flag', 'watchlist'));
-      name.appendChild(el('span', 'slug', row.slug));
-      tr.appendChild(name);
+      // Name and slug on one line: the slug was a second row of its own and cost the
+      // table half its density.
+      var ident = el('td', 'ident col-ident');
+      ident.appendChild(el('span', 'name', row.name));
+      ident.appendChild(el('span', 'slug', row.slug));
+      tr.appendChild(ident);
 
-      tr.appendChild(cell(row, row.category || 'Uncategorised', 'cat'));
-      tr.appendChild(cell(row, usd(row.tvl_usd), 'num'));
+      // The payload sits beside the name so the eye pairs them without travelling.
+      var value = el('td', 'value col-value');
+      value.appendChild(document.createTextNode(usd(implied(row))));
+      value.appendChild(el('small', null, usd(valueIfLists(row)) + ' if it lists'));
+      tr.appendChild(value);
+
+      tr.appendChild(cell(row, row.category || 'Uncategorised', 'cat col-cat'));
+      tr.appendChild(cell(row, usd(row.tvl_usd), 'num col-tvl'));
 
       var change = row.change_7d;
       var changeClass = change === null ? 'flat' : change >= 0 ? 'pos' : 'neg';
-      tr.appendChild(cell(row, change === null ? '—' : signed(change), 'num ' + changeClass));
+      tr.appendChild(cell(row, change === null ? '—' : signed(change), 'num ' + changeClass + ' col-chg'));
 
-      tr.appendChild(cell(row, days(row.age_days), 'num'));
-      tr.appendChild(cell(row, pct(row.launch_odds), 'num odds'));
-      tr.appendChild(cell(row, usd(implied(row)), 'num val'));
-      tr.appendChild(cell(row, row.verdict, 'verdict ' + verdictClass(row.verdict)));
+      tr.appendChild(cell(row, days(row.age_days), 'num col-age'));
+      tr.appendChild(cell(row, pct(row.launch_odds), 'num odds col-odds'));
+
+      var verdict = el('td', 'col-verdict');
+      var v = el('div', 'verdict ' + verdictClass(row.verdict));
+      v.appendChild(el('i'));
+      v.appendChild(el('span', null, row.verdict));
+      verdict.appendChild(v);
+      tr.appendChild(verdict);
 
       (function (target) {
         tr.addEventListener('click', function () {
@@ -262,21 +276,50 @@
     for (var h = 0; h < heads.length; h += 1) {
       var head = heads[h];
       var name2 = head.getAttribute('data-sort');
-      head.className = '';
+      // Only the sorted state is rewritten. Replacing className wholesale would strip
+      // 'num' and the col-* hooks the stylesheet needs, and the header would drift out
+      // of line with its own column.
+      head.classList.remove('is-sorted');
+      head.classList.remove('is-asc');
       if (name2 === state.sort) {
-        head.className = state.asc ? 'is-sorted is-asc' : 'is-sorted';
+        head.classList.add('is-sorted');
+        if (state.asc) head.classList.add('is-asc');
       }
-      (function (key) {
-        head.addEventListener('click', function () {
-          if (state.sort === key) state.asc = !state.asc;
+      head.setAttribute('aria-sort', name2 === state.sort ? (state.asc ? 'ascending' : 'descending') : 'none');
+    }
+  }
+
+  // The column headers are buttons in everything but name, so they are focusable and
+  // answer the keyboard. The listeners are bound once: binding them on every render
+  // would stack them, and a sort would then toggle once per past render.
+  function bindSortHeaders() {
+    var heads = document.querySelectorAll('#board thead th');
+    for (var h = 0; h < heads.length; h += 1) {
+      var head = heads[h];
+      var key = head.getAttribute('data-sort');
+      if (!key) continue;
+      head.setAttribute('tabindex', '0');
+      head.setAttribute('role', 'columnheader');
+      head.setAttribute('aria-sort', 'none');
+      (function (sortKey, node) {
+        function sortBy() {
+          if (state.sort === sortKey) state.asc = !state.asc;
           else {
-            state.sort = key;
-            state.asc = key === 'rank' || key === 'name' || key === 'category';
+            state.sort = sortKey;
+            state.asc = sortKey === 'rank' || sortKey === 'name' || sortKey === 'category';
           }
           writeHash();
           renderBoard();
+          node.focus();
+        }
+        node.addEventListener('click', sortBy);
+        node.addEventListener('keydown', function (event) {
+          if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+            event.preventDefault();
+            sortBy();
+          }
         });
-      })(name2);
+      })(key, head);
     }
   }
 
@@ -289,15 +332,15 @@
     for (var i = 0; i < rows.length; i += 1) {
       var row = rows[i];
       var tr = el('tr');
-      var name = el('td', 'name');
-      name.appendChild(el('b', null, row.name));
-      name.appendChild(el('span', 'slug', row.slug));
-      tr.appendChild(name);
-      tr.appendChild(cell(row, row.category || 'Uncategorised', 'cat'));
-      tr.appendChild(cell(row, usd(row.tvl_usd), 'num'));
-      tr.appendChild(cell(row, usd(row.mcap_usd), 'num'));
-      tr.appendChild(cell(row, row.multiple >= 100 ? row.multiple.toFixed(0) + 'x' : row.multiple.toFixed(2) + 'x', 'num'));
-      tr.appendChild(cell(row, days(row.age_days), 'num'));
+      var ident = el('td', 'ident col-ident');
+      ident.appendChild(el('span', 'name', row.name));
+      ident.appendChild(el('span', 'slug', row.slug));
+      tr.appendChild(ident);
+      tr.appendChild(cell(row, row.category || 'Uncategorised', 'cat col-cat'));
+      tr.appendChild(cell(row, usd(row.tvl_usd), 'num col-tvl'));
+      tr.appendChild(cell(row, usd(row.mcap_usd), 'num col-mcap'));
+      tr.appendChild(cell(row, row.multiple >= 100 ? row.multiple.toFixed(0) + 'x' : row.multiple.toFixed(2) + 'x', 'num col-mult'));
+      tr.appendChild(cell(row, days(row.age_days), 'num col-age'));
       body.appendChild(tr);
     }
   }
@@ -307,10 +350,12 @@
   function renderDrawer() {
     var drawer = document.getElementById('drawer');
     var inner = document.getElementById('drawer-inner');
+    var scrim = document.getElementById('scrim');
     while (inner.firstChild) inner.removeChild(inner.firstChild);
     if (!state.open) {
       drawer.className = 'drawer';
       drawer.setAttribute('aria-hidden', 'true');
+      if (scrim) scrim.className = 'scrim';
       return;
     }
     var row = null;
@@ -320,10 +365,12 @@
     if (!row) {
       drawer.className = 'drawer';
       drawer.setAttribute('aria-hidden', 'true');
+      if (scrim) scrim.className = 'scrim';
       return;
     }
     drawer.className = 'drawer is-open';
     drawer.setAttribute('aria-hidden', 'false');
+    if (scrim) scrim.className = 'scrim is-open';
 
     var close = el('button', 'close', '×');
     close.setAttribute('aria-label', 'close');
@@ -340,7 +387,7 @@
 
     var stats = el('dl', 'stat-grid');
     var pairs = [
-      ['Implied value', usdFull(implied(row)), 'gold'],
+      ['Implied value', usdFull(implied(row)), 'lead'],
       ['Value if it lists', usdFull(valueIfLists(row)), ''],
       ['TVL', usdFull(row.tvl_usd), ''],
       ['Launch odds', pct(row.launch_odds), 'accent'],
@@ -367,11 +414,11 @@
     chain.appendChild(el('span', 'op', '×'));
     chain.appendChild(el('b', null, row.age_multiplier.toFixed(3)));
     chain.appendChild(el('span', 'op', '='));
-    chain.appendChild(el('b', 'gold', usdFull(valueIfLists(row))));
+    chain.appendChild(el('b', 'op', usdFull(valueIfLists(row))));
     chain.appendChild(el('span', 'op', '×'));
     chain.appendChild(el('b', null, pct(row.launch_odds)));
     chain.appendChild(el('span', 'op', '='));
-    chain.appendChild(el('b', 'gold', usdFull(implied(row))));
+    chain.appendChild(el('b', 'op', usdFull(implied(row))));
     inner.appendChild(chain);
 
     inner.appendChild(el('h3', null, 'Farm plan — ' + usdFull(row.capital_usd) + ' at risk for ' + row.days + ' days, ' + usdFull(row.fee_usd) + ' of fees'));
@@ -428,12 +475,42 @@
     formula.appendChild(test);
     var note = el('div', 'verdict-line');
     note.innerHTML = '';
-    note.appendChild(el('b', null, CAL.held_out.model_error_factor < CAL.held_out.baseline_error_factor ? 'Kept: ' : 'Dropped: '));
+    var kept = CAL.terms.filter((t) => t.verdict === 'kept').length;
+    note.appendChild(el('b', null, kept === CAL.terms.length ? 'Kept: ' : 'Dropped: '));
     note.appendChild(document.createTextNode(
-      'the model is fitted on one half of the token peers and tested on the other, twice over, and compared with the naive global median multiple. The fitted terms survive that test on both error and ranking.'
+      'the model is fitted on one half of the token peers and tested on the other, twice over, and compared with the naive global median multiple. ' +
+        kept + ' of ' + CAL.terms.length + ' terms survive that test on both error and ranking.'
     ));
     formula.appendChild(note);
     host.appendChild(formula);
+
+    // The term ledger: every term, what it is worth and what happens without it.
+    var ledger = panel(
+      'Terms kept or dropped',
+      'Each term is taken out in turn and the model is refitted without it. A term whose removal lowers the held-out miss earns its place; one whose removal lowers it is not used.',
+    );
+    var ledgerTable = el('table');
+    ledgerTable.innerHTML =
+      '<thead><tr><th class="name">Term</th><th class="num">With it</th><th class="num">Without it</th><th class="name">Verdict</th></tr></thead>';
+    var ledgerBody = el('tbody');
+    for (var t = 0; t < CAL.terms.length; t += 1) {
+      var term = CAL.terms[t];
+      var row = el('tr');
+      row.appendChild(cell(term, term.term, 'name'));
+      row.appendChild(cell(term, 'x' + term.with_error.toFixed(3), 'num'));
+      row.appendChild(cell(term, 'x' + term.without_error.toFixed(3), 'num'));
+      row.appendChild(cell(term, term.verdict, 'name ' + (term.verdict === 'kept' ? 'kept' : 'dropped')));
+      ledgerBody.appendChild(row);
+    }
+    ledgerTable.appendChild(ledgerBody);
+    ledger.appendChild(ledgerTable);
+    var ledgerNote = el('div', 'verdict-line');
+    ledgerNote.appendChild(el('b', null, 'Shrinkage prior ' + CAL.prior_weight + '. '));
+    ledgerNote.appendChild(document.createTextNode(
+      'It is chosen on the same two-fold test: the smallest prior whose model still beats the flat multiple on error and on rank agreement at once.'
+    ));
+    ledger.appendChild(ledgerNote);
+    host.appendChild(ledger);
 
     // The category multiples.
     var cat = panel('Category multiples', 'The median market cap over TVL of the token peers in each category, shrunk toward the global median when a category has few peers.');
@@ -528,6 +605,10 @@
   // ---- tabs and controls -------------------------------------------
 
   function renderTabs() {
+    var cb = document.getElementById('c-board');
+    var cl = document.getElementById('c-live');
+    if (cb) cb.textContent = String(D.board_size);
+    if (cl) cl.textContent = String(D.live_size);
     var tabs = document.querySelectorAll('#tabs .tab');
     for (var i = 0; i < tabs.length; i += 1) {
       var tab = tabs[i];
@@ -599,13 +680,33 @@
     });
   }
 
+  function bindScrim() {
+    var scrim = document.getElementById('scrim');
+    if (!scrim) return;
+    scrim.addEventListener('click', function () {
+      closeDrawer();
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && state.open) closeDrawer();
+    });
+  }
+
+  function closeDrawer() {
+    state.open = null;
+    writeHash();
+    renderBoard();
+    renderDrawer();
+  }
+
   // ---- start -------------------------------------------------------
 
   readHash();
   renderMeta();
-  renderKpis();
+  renderProof();
   setupControls();
   renderTabs();
+  bindSortHeaders();
+  bindScrim();
   renderViews();
   writeHash();
 })();

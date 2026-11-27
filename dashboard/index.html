@@ -8,18 +8,18 @@
 </head>
 <body>
 <header class="masthead">
-  <div class="masthead-left">
+  <div>
     <h1>Launch Radar</h1>
     <p class="tagline">Protocols whose token does not exist yet, ranked by what the snapshot says they are worth.</p>
   </div>
-  <dl class="masthead-meta" id="meta"></dl>
+  <div class="facts" id="meta"></div>
 </header>
 
-<section class="kpis" id="kpis" aria-label="How the board stands"></section>
+<dl class="proof" id="proof" aria-label="The board's evidence at a glance"></dl>
 
 <nav class="tabs" id="tabs" role="tablist">
-  <button class="tab is-active" role="tab" data-view="board">Pre-token board</button>
-  <button class="tab" role="tab" data-view="live">Already trading</button>
+  <button class="tab is-active" role="tab" data-view="board">Pre-token board<span class="count" id="c-board"></span></button>
+  <button class="tab" role="tab" data-view="live">Already trading<span class="count" id="c-live"></span></button>
   <button class="tab" role="tab" data-view="model">How the value is fitted</button>
 </nav>
 
@@ -27,12 +27,11 @@
   <section class="view is-active" id="view-board" role="tabpanel">
     <div class="controls">
       <label class="field">
-        <span>Filter</span>
-        <input type="search" id="q" placeholder="protocol, category or chain" autocomplete="off">
+        <input type="search" id="q" placeholder="protocol, category or chain" autocomplete="off" aria-label="Filter protocols">
       </label>
       <label class="field">
-        <span>Category</span>
-        <select id="category"><option value="">every category</option></select>
+        <select id="category" aria-label="Filter by category"><option value="">every category</option></select>
+        <span class="caret">▼</span>
       </label>
       <label class="check">
         <input type="checkbox" id="watchlistOnly">
@@ -44,15 +43,15 @@
       <table class="board" id="board">
         <thead>
           <tr>
-            <th class="num" data-sort="rank">Rank</th>
-            <th data-sort="name">Protocol</th>
-            <th data-sort="category">Category</th>
-            <th class="num" data-sort="tvl_usd">TVL</th>
-            <th class="num" data-sort="change_7d">7-day</th>
-            <th class="num" data-sort="age_days">Run for</th>
-            <th class="num" data-sort="launch_odds">Launch odds</th>
-            <th class="num" data-sort="implied_value_usd">Implied value</th>
-            <th data-sort="verdict">Verdict</th>
+            <th class="num col-rank" data-sort="rank">#</th>
+            <th class="col-ident" data-sort="name">Protocol</th>
+            <th class="num col-value" data-sort="implied_value_usd">Implied value</th>
+            <th class="col-cat" data-sort="category">Category</th>
+            <th class="num col-tvl" data-sort="tvl_usd">TVL</th>
+            <th class="num col-chg" data-sort="change_7d">7-day</th>
+            <th class="num col-age" data-sort="age_days">Run for</th>
+            <th class="num col-odds" data-sort="launch_odds">Odds</th>
+            <th class="col-verdict" data-sort="verdict">Verdict</th>
           </tr>
         </thead>
         <tbody id="rows"></tbody>
@@ -61,7 +60,7 @@
     <p class="legend">
       Implied value is this page's own arithmetic: TVL &times; the category multiple &times; the growth
       adjustment &times; the age adjustment, then &times; the launch odds read off the snapshot's own
-      comparable protocols.
+      comparable protocols. A rule down the left edge marks the 40 protocols on the watchlist.
     </p>
   </section>
 
@@ -70,12 +69,12 @@
       <table class="board" id="live">
         <thead>
           <tr>
-            <th>Protocol</th>
-            <th data-sort="category">Category</th>
-            <th class="num" data-sort="tvl_usd">TVL</th>
-            <th class="num" data-sort="mcap_usd">Market cap</th>
-            <th class="num" data-sort="multiple">Multiple</th>
-            <th class="num" data-sort="age_days">Run for</th>
+            <th class="col-ident">Protocol</th>
+            <th class="col-cat" data-sort="category">Category</th>
+            <th class="num col-tvl" data-sort="tvl_usd">TVL</th>
+            <th class="num col-mcap" data-sort="mcap_usd">Market cap</th>
+            <th class="num col-mult" data-sort="multiple">Multiple</th>
+            <th class="num col-age" data-sort="age_days">Run for</th>
           </tr>
         </thead>
         <tbody id="live-rows"></tbody>
@@ -91,6 +90,8 @@
     <div class="panel-grid" id="model-panels"></div>
   </section>
 </main>
+
+<div class="scrim" id="scrim"></div>
 
 <aside class="drawer" id="drawer" aria-hidden="true">
   <div class="drawer-inner" id="drawer-inner"></div>

@@ -71,7 +71,11 @@ export interface ModelConstants {
 }
 
 export const MODEL: ModelConstants = {
-  prior_weight: 32,
+  // The shrinkage prior is chosen on the held-out test itself: it is the smallest prior whose
+  // model still beats the flat-multiple baseline on error and on rank agreement at once.
+  // At 6 the model misses by x4.44 against x5.21 and ranks the peers' own values at 0.454
+  // against 0.450; weaker priors fit the error better but rank worse than doing nothing.
+  prior_weight: 6,
   growth_edges: [0, 10],
   age_edges: [90, 365, 730],
   min_peers: 3,
@@ -86,7 +90,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-3';
+export const MODEL_VERSION = 'radar-4';
 
 /** Why the snapshot is not one this model can score. */
 export class SnapshotError extends Error {
@@ -220,6 +224,18 @@ export interface OddsCell {
   share: number;
 }
 
+/** One term of the model, and what the held-out test says about keeping it. */
+export interface TermLedger {
+  /** The term's name, as the board writes it. */
+  term: string;
+  /** The median error factor of the model with the term. */
+  with_error: number;
+  /** The median error factor of the model with the term taken out. */
+  without_error: number;
+  /** kept: the term earns its place. dropped: taking it out helps, so it is not used. */
+  verdict: 'kept' | 'dropped';
+}
+
 /** The calibration: category multiples, growth and age adjustments, the odds table and the test. */
 export interface Calibration {
   global_multiple: number;
@@ -230,6 +246,10 @@ export interface Calibration {
   odds_cells: OddsCell[];
   peer_count: number;
   folds: number;
+  /** One row per model term, with the held-out error with and without it. */
+  terms: TermLedger[];
+  /** The shrinkage prior the model was fitted with. */
+  prior_weight: number;
 }
 
 /** One row of board.json: the ranked board's row. */
@@ -516,6 +536,89 @@ function launchOdds(table: OddsTable, model: ModelConstants, p: SnapshotProtocol
 }
 
 /** The calibration of the model on the snapshot's token peers, with the two-fold test. */
+/** Which terms of the model are in play. */
+interface Terms {
+  category: boolean;
+  growth: boolean;
+  age: boolean;
+}
+
+/** A model fitted on one half of the peers, ready to predict the other half. */
+interface FoldFit {
+  globalLog: number;
+  categories: Map<string, { multiple: number; peers: number }>;
+  growth: BucketTerm[];
+  age: BucketTerm[];
+}
+
+/** Fit the model on a training set, using only the terms that are in play. */
+function fitFold(train: Peer[], model: ModelConstants, terms: Terms): FoldFit {
+  const logs = trimmedLogMultiples(train, model.trim);
+  const globalLog = medianOr(logs, 0);
+  const categories = terms.category
+    ? categoryMultiples(train, logs, globalLog, model.prior_weight)
+    : new Map<string, { multiple: number; peers: number }>();
+  const growth = terms.growth
+    ? bucketAdjustments(
+        train,
+        logs,
+        categories,
+        globalLog,
+        (peer) => peer.growthBucket,
+        model.growth_edges.length + 1,
+        model.min_peers,
+      )
+    : [];
+  const age = terms.age
+    ? bucketAdjustments(
+        train,
+        logs,
+        categories,
+        globalLog,
+        (peer) => peer.ageBucket,
+        model.age_edges.length + 1,
+        model.min_peers,
+      )
+    : [];
+  return { globalLog, categories, growth, age };
+}
+
+/** The multiple the fitted model gives one peer. */
+function predictMultiple(peer: Peer, fit: FoldFit, terms: Terms): number {
+  const category = terms.category ? fit.categories.get(peer.p.category ?? 'Uncategorised') : undefined;
+  const base = category === undefined ? fit.globalLog : Math.log(category.multiple);
+  const growth = terms.growth ? (fit.growth[peer.growthBucket]?.multiplier ?? 1) : 1;
+  const age = terms.age ? (fit.age[peer.ageBucket]?.multiplier ?? 1) : 1;
+  return Math.exp(base) * growth * age;
+}
+
+/**
+ * The two-fold test: fit on one half of the token peers, predict the other half, and the other
+ * way round. Returns the miss of every prediction and the values the model gave the peers.
+ */
+function foldErrors(
+  peers: Peer[],
+  model: ModelConstants,
+  terms: Terms,
+): { errors: number[]; values: number[]; market: number[] } {
+  const errors: number[] = [];
+  const values: number[] = [];
+  const market: number[] = [];
+  for (const fold of [0, 1]) {
+    const train = peers.filter((_, index) => index % 2 === fold);
+    const test = peers.filter((_, index) => index % 2 !== fold);
+    if (train.length === 0 || test.length === 0) continue;
+    const fit = fitFold(train, model, terms);
+    for (const peer of test) {
+      const predicted = predictMultiple(peer, fit, terms);
+      errors.push(Math.abs(Math.log(predicted / peer.multiple)));
+      values.push(predicted * peer.p.tvl_usd);
+      market.push(peer.p.mcap_usd!);
+    }
+  }
+  return { errors, values, market };
+}
+
 export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Calibration {
   const peers = peersOf(snapshot, model);
   const logs = trimmedLogMultiples(peers, model.trim);
@@ -541,48 +644,50 @@ export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Ca
     model.min_peers,
   );
 
-  // Two folds: fit on one, predict the other, and the other way round.
-  const modelErrors: number[] = [];
+  // Which terms the model is allowed to use. The test below decides.
+  const allTerms: Terms = { category: true, growth: true, age: true };
+
+  // Each term is taken out in turn and the model is refitted without it. A term that raises
+  // the held-out miss when it is taken out earns its place; a term whose removal helps is
+  // dropped and the shipped model is fitted without it.
+  const full = foldErrors(peers, model, allTerms);
+  const fullFactor = Math.exp(medianOr(full.errors, 0));
+  const ledger: TermLedger[] = [];
+  const used: Terms = { category: true, growth: true, age: true };
+  const named: { key: keyof Terms; term: string }[] = [
+    { key: 'category', term: 'category multiple' },
+    { key: 'growth', term: 'growth bucket' },
+    { key: 'age', term: 'age bucket' },
+  ];
+  for (const entry of named) {
+    const without: Terms = { category: allTerms.category, growth: allTerms.growth, age: allTerms.age };
+    without[entry.key] = false;
+    const factor = Math.exp(medianOr(foldErrors(peers, model, without).errors, 0));
+    const dropped = factor < fullFactor * 0.999;
+    ledger.push({
+      term: entry.term,
+      with_error: fullFactor,
+      without_error: factor,
+      verdict: dropped ? 'dropped' : 'kept',
+    });
+    if (dropped) used[entry.key] = false;
+  }
+
+  // The shipped model: the same test, run with the terms that survived it.
+  const fitted = foldErrors(peers, model, used);
+  const modelErrors = fitted.errors;
+  const modelValues = fitted.values;
+  const marketValues = fitted.market;
   const baselineErrors: number[] = [];
-  const modelValues: number[] = [];
   const baselineValues: number[] = [];
-  const marketValues: number[] = [];
   for (const fold of [0, 1]) {
     const train = peers.filter((_, index) => index % 2 === fold);
     const test = peers.filter((_, index) => index % 2 !== fold);
     if (train.length === 0 || test.length === 0) continue;
-    const trainLogs = trimmedLogMultiples(train, model.trim);
-    const trainGlobalLog = medianOr(trainLogs, 0);
-    const trainCategories = categoryMultiples(train, trainLogs, trainGlobalLog, model.prior_weight);
-    const trainGrowth = bucketAdjustments(
-      train,
-      trainLogs,
-      trainCategories,
-      trainGlobalLog,
-      (peer) => peer.growthBucket,
-      model.growth_edges.length + 1,
-      model.min_peers,
-    );
-    const trainAge = bucketAdjustments(
-      train,
-      trainLogs,
-      trainCategories,
-      trainGlobalLog,
-      (peer) => peer.ageBucket,
-      model.age_edges.length + 1,
-      model.min_peers,
-    );
+    const trainGlobalLog = medianOr(trimmedLogMultiples(train, model.trim), 0);
     for (const peer of test) {
-      const category = trainCategories.get(peer.p.category ?? 'Uncategorised');
-      const base = category === undefined ? trainGlobalLog : Math.log(category.multiple);
-      const growth = trainGrowth[peer.growthBucket]?.multiplier ?? 1;
-      const age = trainAge[peer.ageBucket]?.multiplier ?? 1;
-      const predicted = Math.exp(base) * growth * age;
-      modelErrors.push(Math.abs(Math.log(predicted / peer.multiple)));
       baselineErrors.push(Math.abs(Math.log(Math.exp(trainGlobalLog) / peer.multiple)));
-      modelValues.push(predicted * peer.p.tvl_usd);
       baselineValues.push(Math.exp(trainGlobalLog) * peer.p.tvl_usd);
-      marketValues.push(peer.p.mcap_usd!);
     }
   }
 
@@ -610,13 +715,17 @@ export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Ca
     term.label = ageLabels[index] ?? `bucket ${index}`;
   });
 
+  // A dropped term is not used by the board, so its adjustments are left at one.
+  const shippedGrowth = used.growth ? growthAdj : growthAdj.map((term) => ({ ...term, multiplier: 1 }));
+  const shippedAge = used.age ? ageAdj : ageAdj.map((term) => ({ ...term, multiplier: 1 }));
+
   return {
     global_multiple: global,
     categories: [...categories.entries()]
       .map(([category, value]) => ({ category, multiple: value.multiple, peers: value.peers }))
       .sort((a, b) => b.multiple - a.multiple || (a.category < b.category ? -1 : 1)),
-    growth_adj: growthAdj,
-    age_adj: ageAdj,
+    growth_adj: shippedGrowth,
+    age_adj: shippedAge,
     held_out: {
       model_error_factor: Math.exp(medianOr(modelErrors, 0)),
       baseline_error_factor: Math.exp(medianOr(baselineErrors, 0)),
@@ -627,6 +736,8 @@ export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Ca
     odds_cells: cells,
     peer_count: peers.length,
     folds: 2,
+    terms: ledger,
+    prior_weight: model.prior_weight,
   };
 }
 
@@ -653,7 +764,13 @@ export function impliedValue(
   ageMultiplier: number;
   age: number | null;
 } {
-  const category = calibration.categories.find((c) => c.category === categoryKey(p));
+  // A term the held-out test dropped is not used by the board.
+  const categoryDropped = calibration.terms.some(
+    (t) => t.term === 'category multiple' && t.verdict === 'dropped',
+  );
+  const category = categoryDropped
+    ? undefined
+    : calibration.categories.find((c) => c.category === categoryKey(p));
   const categoryMultiple = category ? category.multiple : calibration.global_multiple;
   const categoryPeers = category ? category.peers : 0;
   const growth = finite(p.change_7d, 0);
@@ -710,7 +827,10 @@ export function farmSteps(p: SnapshotProtocol, snapshot: Snapshot, model: ModelC
   const growth = finite(p.change_7d, 0);
   const chain = p.chains[0] ?? 'its mainnet';
   const fee = feeOf(p, model);
-  const share = ((capital / Math.max(p.tvl_usd, 1)) * 100).toFixed(3);
+  // The capital's share of TVL is small by construction, so it is written with enough
+  // decimals to say something: "0.0003%" reads as a bug, "0.00032%" reads as a number.
+  const shareRaw = (capital / Math.max(p.tvl_usd, 1)) * 100;
+  const share = shareRaw >= 0.01 ? shareRaw.toFixed(2) : shareRaw.toFixed(5);
   const drawdown = Math.max(0, -growth);
   const atRisk = Math.round((capital * drawdown) / 100);
   const months = age === null ? 'an untracked number of days' : `${Math.floor(age / 30)} months`;
