@@ -27,6 +27,10 @@ The odds are a logit on the snapshot's own 758 protocols: does a protocol record
 
 The dashboard's third tab shows the term ledger with its placebos, the size curve, the logit with its standard errors, the Brier scores and the honesty check. The first screen shows the accounting of all 758 protocols in named lanes and the board's own six checks.
 
+## What the model is unsure about
+
+The model is refitted a hundred times on resampled sets of the token peers, and every implied value comes with the range those refits give it: the board prints the 25th and 75th percentile beside every number. The size curve's slope comes with the standard error of those refits, and the generator is seeded, so two runs of the program write the same board.
+
 ## The board
 
 198 rows: the 40 protocols on the snapshot's watchlist, 138 below the floor, and 20 the house's list leaves out but the snapshot records no token for. Each row says why it is there. The other 560 protocols are accounted for in the same lanes, so every one of the snapshot's 758 is placed exactly once.

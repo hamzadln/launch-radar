@@ -303,6 +303,8 @@ export interface Calibration {
   terms_used: { size: boolean; category: boolean; growth: boolean; age: boolean };
   /** Whether the printed numbers bracket the truth. */
   honesty: HonestyCheck;
+  /** What the bootstrap says: the model's own spread. */
+  bootstrap: Bootstrap;
 }
 
 /** One row of board.json: the ranked board's row. */
@@ -324,6 +326,9 @@ export interface BoardRow {
   age_days: number | null;
   implied_value_usd: number;
   value_if_lists_usd: number;
+  /** The 25th and 75th percentile of the implied value, from the bootstrap. */
+  value_p25_usd: number;
+  value_p75_usd: number;
   launch_odds: number;
   model: {
     size_multiple: number;
@@ -359,6 +364,8 @@ export interface RadarRow {
   age_days: number | null;
   implied_value_usd: number;
   value_if_lists_usd: number;
+  value_p25_usd: number;
+  value_p75_usd: number;
   launch_odds: number;
   source: 'the watchlist' | 'below the floor' | 'the list leaves it out';
   size_multiple: number;
@@ -1374,6 +1381,7 @@ export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Ca
     prior_weight: model.prior_weight,
     odds_model: odds,
     terms_used: { size: used.size, category: used.category, growth: used.growth, age: used.age },
+    bootstrap: { refits: 0, slope: production.size.slope, slope_standard_error: 0, median_width_share: 0 },
     honesty,
   };
 }
@@ -1608,6 +1616,8 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, ca
       age_days: value.age,
       implied_value_usd: value.implied,
       value_if_lists_usd: value.valueIfLists,
+      value_p25_usd: value.implied,
+      value_p75_usd: value.implied,
       launch_odds: value.odds,
       model: {
         size_multiple: value.sizeMultiple,
@@ -1664,6 +1674,8 @@ export function radarRow(row: BoardRow, watchlist: Set<string>): RadarRow {
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
     value_if_lists_usd: row.value_if_lists_usd,
+    value_p25_usd: row.value_p25_usd,
+    value_p75_usd: row.value_p75_usd,
     launch_odds: row.launch_odds,
     source: row.source,
     size_multiple: row.model.size_multiple,
@@ -1681,6 +1693,126 @@ export function radarRow(row: BoardRow, watchlist: Set<string>): RadarRow {
     verdict: row.model.verdict,
     on_watchlist: watchlist.has(row.slug),
     farm_steps: row.farm_steps,
+  };
+}
+
+/** What the bootstrap says: the spread of the model's own numbers. */
+export interface Bootstrap {
+  /** How many times the model was refitted on a resampled set of peers. */
+  refits: number;
+  /** The size curve's slope, as fitted on every peer. */
+  slope: number;
+  /** The standard error of that slope, from the refits. */
+  slope_standard_error: number;
+  /** The median width of a row's range, as a share of the value. */
+  median_width_share: number;
+}
+
+/** A row's implied value, in the range the bootstrap gives it. */
+export interface Range {
+  /** The 25th percentile of the refitted values. */
+  low: number;
+  /** The 75th percentile of the refitted values. */
+  high: number;
+}
+
+/** The odds features of a board row, from the fields the row carries. */
+function rowFeatures(row: BoardRow): number[] {
+  return [
+    1,
+    (row.age_days ?? 0) / 365,
+    Math.log(Math.max(1, row.tvl_usd) / 1e6),
+    finite(row.change_7d, 0),
+    Math.max(1, row.chains.length),
+  ];
+}
+
+/** A small, seeded generator, so a build is the same build twice. */
+function rng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+/**
+ * Refit the model on resampled peers, a hundred times, and read the spread of the numbers it
+ * produces: the range of each row's implied value, and the standard error of the size curve's
+ * slope. The generator is seeded, so two runs of the program write the same board.
+ */
+function bootstrapRanges(
+  snapshot: Snapshot,
+  peers: Peer[],
+  board: BoardRow[],
+  calibration: Calibration,
+  model: ModelConstants,
+  refits = 100,
+): { ranges: Map<string, Range>; bootstrap: Bootstrap } {
+  const random = rng(20261128);
+  const asOf = Date.parse(`${snapshot.as_of}T00:00:00Z`);
+  const rows = snapshot.protocols.map((p) => ({
+    x: oddsFeatures(p, asOf),
+    y: p.symbol !== null || p.gecko_id !== null ? 1 : 0,
+  }));
+  const used: Features = {
+    size: calibration.terms_used.size,
+    category: calibration.terms_used.category,
+    growth: calibration.terms_used.growth,
+    age: calibration.terms_used.age,
+    controlGrowth: false,
+    controlAge: false,
+  };
+  const samples: number[][] = board.map(() => []);
+  const slopes: number[] = [];
+  for (let draw = 0; draw < refits; draw += 1) {
+    const resampled: Peer[] = [];
+    for (let index = 0; index < peers.length; index += 1) {
+      resampled.push(peers[Math.floor(random() * peers.length)]!);
+    }
+    const fit = fitFold(resampled, model, used);
+    slopes.push(fit.size.slope);
+    // The odds are refitted too, on a resample of the snapshot's own protocols.
+    const protocolResample: number[] = [];
+    for (let index = 0; index < rows.length; index += 1) {
+      protocolResample.push(Math.floor(random() * rows.length));
+    }
+    const logit = fitLogit(protocolResample.map((index) => ({ x: rows[index]!.x, y: rows[index]!.y })));
+    for (let index = 0; index < board.length; index += 1) {
+      const row = board[index]!;
+      const size = Math.exp(fit.size.intercept + fit.size.slope * Math.log(Math.max(1, row.tvl_usd)));
+      const age = fit.age[row.model.age_bucket]?.multiplier ?? 1;
+      let z = 0;
+      const x = rowFeatures(row);
+      for (let k = 0; k < logit.beta.length; k += 1) z += logit.beta[k]! * x[k]!;
+      const odds = 1 / (1 + Math.exp(-z));
+      samples[index]!.push(Math.max(1, Math.round(row.tvl_usd * size * age * odds)));
+    }
+  }
+  const ranges = new Map<string, Range>();
+  const widths: number[] = [];
+  for (let index = 0; index < board.length; index += 1) {
+    const row = board[index]!;
+    const list = samples[index]!.slice().sort((a, b) => a - b);
+    const low = list[Math.floor(list.length * 0.25)] ?? row.implied_value_usd;
+    const high = list[Math.min(list.length - 1, Math.floor(list.length * 0.75))] ?? row.implied_value_usd;
+    ranges.set(row.slug, { low, high });
+    widths.push((high - low) / Math.max(1, row.implied_value_usd));
+  }
+  widths.sort((a, b) => a - b);
+  const slope = calibration.size.slope;
+  // The standard error of the slope is the spread of the refitted slopes.
+  const mean = slopes.reduce((sum, value) => sum + value, 0) / Math.max(1, slopes.length);
+  const variance = slopes.reduce((sum, value) => sum + (value - mean) ** 2, 0) / Math.max(1, slopes.length - 1);
+  const spread = Math.sqrt(variance);
+  return {
+    ranges,
+    bootstrap: {
+      refits,
+      slope,
+      slope_standard_error: spread,
+      median_width_share: widths.length ? widths[Math.floor(widths.length / 2)]! : 0,
+    },
   };
 }
 
@@ -1829,6 +1961,16 @@ export function buildRadar(
 ): { board: BoardRow[]; radar: RadarData } {
   const calibration = calibrate(snapshot, model);
   const board = buildBoard(snapshot, model, calibration);
+  // The model's own uncertainty: the board refitted on resampled peers, a hundred times.
+  const peers = peersOf(snapshot, model);
+  const { ranges, bootstrap } = bootstrapRanges(snapshot, peers, board, calibration, model);
+  for (const row of board) {
+    const range = ranges.get(row.slug);
+    if (range === undefined) continue;
+    row.value_p25_usd = range.low;
+    row.value_p75_usd = range.high;
+  }
+  calibration.bootstrap = bootstrap;
   const live = liveRows(snapshot);
   const watchlist = new Set(snapshot.watchlist);
   const early = board.filter((row) => !watchlist.has(row.slug)).length;

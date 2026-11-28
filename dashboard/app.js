@@ -294,7 +294,7 @@
       // The payload sits beside the name so the eye pairs them without travelling.
       var value = el('td', 'value col-value');
       value.appendChild(document.createTextNode(usd(implied(row))));
-      value.appendChild(el('small', null, usd(valueIfLists(row)) + ' if it lists'));
+      value.appendChild(el('small', null, usd(row.value_p25_usd) + ' to ' + usd(row.value_p75_usd)));
       tr.appendChild(value);
 
       tr.appendChild(cell(row, row.category || 'Uncategorised', 'cat col-cat'));
@@ -744,6 +744,11 @@
     honestyTable.appendChild(honestyBody);
     honesty.appendChild(honestyTable);
     honesty.appendChild(el('p', null, CAL.honesty.peers + ' peers. The window is the model\u2019s own median miss, and the flat multiple is judged in the same window.'));
+    honesty.appendChild(el('p', null,
+      'Fitted, a bootstrap s.e. (' + CAL.bootstrap.refits + ' refits): the size curve\u2019s slope ' +
+      CAL.bootstrap.slope.toFixed(3) + ' ± ' + CAL.bootstrap.slope_standard_error.toFixed(3) +
+      '; the median row\u2019s range spans ' + Math.round(CAL.bootstrap.median_width_share * 100) +
+      '% of its own value, and the board prints that range beside every implied value.'));
     host.appendChild(honesty);
   }
 
