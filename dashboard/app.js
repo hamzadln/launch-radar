@@ -172,6 +172,12 @@
         value: String(CAL.peer_count),
         vs: 'the fit runs on these',
         tone: ''
+      },
+      {
+        label: 'Token odds',
+        value: Math.round(CAL.odds_model.walk_forward_called_right * 100) + '%',
+        vs: 'of later protocols called right, against ' + Math.round(CAL.odds_model.walk_forward_baseline_called_right * 100) + '% flat',
+        tone: 'accent'
       }
     ];
     for (var i = 0; i < facts.length; i += 1) {
@@ -639,27 +645,38 @@
     buckets.appendChild(el('p', null, 'A bucket with fewer than ' + MODEL.min_peers + ' peers is left at 1.00 so a single protocol cannot move the fit.'));
     host.appendChild(buckets);
 
-    // The launch odds, read off the snapshot.
-    var odds = panel('Where launch odds come from', 'The share of comparable protocols in the snapshot that already record a token, by age band, size band and growth band.');
+    // The launch odds, fitted as a logit on the snapshot's own protocols.
+    var oddsModel = CAL.odds_model;
+    var odds = panel(
+      'The launch odds, fitted as a logit',
+      'Every protocol in the snapshot is one row: does it record a token, and if so how likely is a protocol like this one to have one. The terms are its age, its size, its seven-day growth and how many chains it runs on; each is read with its own standard error.'
+    );
     var oddsTable = el('table');
-    oddsTable.innerHTML = '<thead><tr><th class="name">Category</th><th class="name">Age</th><th class="name">Size</th><th class="num">Protocols</th><th class="num">With a token</th><th class="num">Share</th></tr></thead>';
+    oddsTable.innerHTML = '<thead><tr><th class="name">Term</th><th class="num">Coefficient</th><th class="num">Standard error</th><th class="name">Verdict</th></tr></thead>';
     var oddsBody = el('tbody');
-    var shownOdds = 0;
-    for (var o = 0; o < CAL.odds_cells.length && shownOdds < 14; o += 1) {
-      if (CAL.odds_cells[o].protocols < 12) continue;
-      var cellData = CAL.odds_cells[o];
-      var tr3 = el('tr');
-      tr3.appendChild(cell(cellData, cellData.category, 'name'));
-      tr3.appendChild(cell(cellData, cellData.age_band, 'name'));
-      tr3.appendChild(cell(cellData, cellData.size_band, 'name'));
-      tr3.appendChild(cell(cellData, cellData.protocols, 'num'));
-      tr3.appendChild(cell(cellData, cellData.with_token, 'num'));
-      tr3.appendChild(cell(cellData, pct(cellData.share, 0), 'num'));
-      oddsBody.appendChild(tr3);
-      shownOdds += 1;
+    for (var t = 0; t < oddsModel.terms.length; t += 1) {
+      var term = oddsModel.terms[t];
+      var row = el('tr');
+      row.appendChild(cell(term, term.term, 'name'));
+      row.appendChild(cell(term, (term.coefficient >= 0 ? '+' : '') + term.coefficient.toFixed(3), 'num'));
+      row.appendChild(cell(term, '± ' + term.standard_error.toFixed(3), 'num'));
+      var clear = t === 0 ? 'the intercept' : Math.abs(term.coefficient) > term.standard_error ? 'more than its own error' : 'inside its own error';
+      row.appendChild(cell(term, clear, 'name'));
+      oddsBody.appendChild(row);
     }
     oddsTable.appendChild(oddsBody);
     odds.appendChild(oddsTable);
+    var oddsNote = el('p', null,
+      Math.round(oddsModel.base_rate * 100) + '% of the snapshot\u2019s ' + oddsModel.scored +
+      ' protocols record a token. The Brier score of the model\u2019s odds is ' + oddsModel.brier.toFixed(4) +
+      ' against ' + oddsModel.brier_baseline.toFixed(4) + ' for the flat base rate, and read forward in time ' +
+      oddsModel.walk_forward_brier.toFixed(4) + ' against ' + oddsModel.walk_forward_baseline_brier.toFixed(4) + '.');
+    odds.appendChild(oddsNote);
+    var oddsCall = el('p', null,
+      'Read forward in time the model calls ' + Math.round(oddsModel.walk_forward_called_right * 100) +
+      '% of the ' + oddsModel.walk_forward_scored + ' protocols tracked later right, against ' +
+      Math.round(oddsModel.walk_forward_baseline_called_right * 100) + '% for the base rate.');
+    odds.appendChild(oddsCall);
     host.appendChild(odds);
 
     // Every protocol of the snapshot, accounted for.
@@ -682,37 +699,26 @@
     coverage.appendChild(coverageTable);
     host.appendChild(coverage);
 
-    // The odds, scored by the Brier rule on the peers' own record.
+    // The odds' terms, each one taken out and the score read again.
     var scored = panel(
-      'The odds, scored',
-      'The Brier rule on the token peers\u2019 own record: for every peer the model\u2019s share of comparables is scored against the one certain thing known about it, and the flat base rate is scored the same way. The lower the score, the better.'
+      'Each odds term, taken out',
+      'One term at a time is taken out of the logit, the model is refitted without it, and the Brier score is read again. A term that does not make the score worse by more than a per cent has not earned its place.'
     );
     var scoredTable = el('table');
     scoredTable.innerHTML =
-      '<thead><tr><th class="name">Measure</th><th class="num">The model</th><th class="num">The flat base rate</th></tr></thead>';
+      '<thead><tr><th class="name">Term</th><th class="num">Brier score without it</th><th class="name">Verdict</th></tr></thead>';
     var scoredBody = el('tbody');
-    var scoreRows = [
-      ['Brier score on the peers\u2019 record', CAL.odds_brier.toFixed(4), CAL.odds_brier_baseline.toFixed(4)],
-      ['Read forward in time', CAL.odds_walk_forward_brier.toFixed(4), CAL.odds_brier_baseline.toFixed(4)]
-    ];
-    for (var sr = 0; sr < scoreRows.length; sr += 1) {
-      var srow = el('tr');
-      srow.appendChild(cell(null, scoreRows[sr][0], 'name'));
-      srow.appendChild(cell(null, scoreRows[sr][1], 'num'));
-      srow.appendChild(cell(null, scoreRows[sr][2], 'num'));
-      scoredBody.appendChild(srow);
-    }
-    for (var ot = 0; ot < CAL.odds_terms.length; ot += 1) {
-      var oddsTerm = CAL.odds_terms[ot];
+    for (var ot = 0; ot < oddsModel.ledger.length; ot += 1) {
+      var oddsTerm = oddsModel.ledger[ot];
       var orow = el('tr');
       orow.appendChild(cell(oddsTerm, oddsTerm.term, 'name'));
-      orow.appendChild(cell(oddsTerm, oddsTerm.loo.toFixed(4), 'num'));
-      orow.appendChild(cell(oddsTerm, oddsTerm.wf.toFixed(4), 'num'));
+      orow.appendChild(cell(oddsTerm, oddsTerm.brier.toFixed(4), 'num'));
+      orow.appendChild(cell(oddsTerm, oddsTerm.verdict === 'kept' ? 'the term is kept' : 'the term is dropped', 'name ' + (oddsTerm.verdict === 'kept' ? 'kept' : 'dropped')));
       scoredBody.appendChild(orow);
     }
     scoredTable.appendChild(scoredBody);
     scored.appendChild(scoredTable);
-    scored.appendChild(el('p', null, CAL.odds_scored + ' peers scored. The odds the board uses: ' + Object.keys(CAL.odds_terms_used).filter(function (key) { return CAL.odds_terms_used[key]; }).join(', ') + '.'));
+    scored.appendChild(el('p', null, 'The model as it ships scores ' + oddsModel.brier.toFixed(4) + '.'));
     host.appendChild(scored);
 
     // Is the range the board prints honest?

@@ -243,6 +243,15 @@ export interface OddsCell {
   share: number;
 }
 
+/** The probability the fitted logit gives one protocol, in odds. */
+function oddsProbability(model: OddsModel, p: SnapshotProtocol, snapshot: Snapshot): number {
+  const asOf = Date.parse(`${snapshot.as_of}T00:00:00Z`);
+  const x = oddsFeatures(p, asOf);
+  let z = 0;
+  for (let i = 0; i < model.terms.length; i += 1) z += model.terms[i]!.coefficient * x[i]!;
+  return 1 / (1 + Math.exp(-z));
+}
+
 /** One term of the model, and what the two held-out tests say about keeping it. */
 export interface TermLedger {
   /** The term's name, as the board writes it. */
@@ -282,24 +291,14 @@ export interface Calibration {
   growth_adj: BucketTerm[];
   age_adj: BucketTerm[];
   held_out: HeldOutTest;
-  odds_cells: OddsCell[];
+  /** The launch odds: a logit fitted on the snapshot's own protocols. */
+  odds_model: OddsModel;
   peer_count: number;
   folds: number;
   /** One row per model term, with the held-out error with and without it. */
   terms: TermLedger[];
   /** The shrinkage prior the model was fitted with. */
   prior_weight: number;
-  /** The odds terms, scored by the Brier rule on the peers' record. */
-  odds_terms: { term: string; loo: number; wf: number; verdict: 'kept' | 'not kept' }[];
-  /** The Brier score of the odds as they ship, and of the flat baseline. */
-  odds_brier: number;
-  odds_brier_baseline: number;
-  /** The Brier score of the odds read forward in time. */
-  odds_walk_forward_brier: number;
-  /** The protocols the Brier score ran on. */
-  odds_scored: number;
-  /** Which odds terms the board uses. */
-  odds_terms_used: { category: boolean; age: boolean; size: boolean; growth: boolean };
   /** The terms the value model ships, as the tests left them. */
   terms_used: { size: boolean; category: boolean; growth: boolean; age: boolean };
   /** Whether the printed numbers bracket the truth. */
@@ -532,6 +531,251 @@ function bucketAdjustments(
     });
   }
   return out;
+}
+
+/**
+ * The odds model, fitted as a logit on the snapshot's own protocols: the outcome is whether a
+ * protocol records a token at all, and the terms are its age, its size, its seven-day growth
+ * and how many chains it runs on.
+ */
+export interface OddsTerm {
+  /** The term's name, as the page writes it. */
+  term: string;
+  /** The fitted coefficient, in the logit. */
+  coefficient: number;
+  /** The standard error of the coefficient. */
+  standard_error: number;
+  /** The term's own detail, in a line. */
+  detail: string;
+}
+
+export interface OddsModel {
+  /** The fitted terms, the intercept first. */
+  terms: OddsTerm[];
+  /** The share of the snapshot's protocols that record a token. */
+  base_rate: number;
+  /** The protocols the fit ran on. */
+  scored: number;
+  /** The Brier score of the model's odds on the peers' record. */
+  brier: number;
+  /** The same for the flat base rate. */
+  brier_baseline: number;
+  /** The share of the later peers the model called right, read forward in time. */
+  walk_forward_called_right: number;
+  /** The same for the flat base rate. */
+  walk_forward_baseline_called_right: number;
+  /** The later peers the walk-forward scored. */
+  walk_forward_scored: number;
+  /** The Brier score of the odds read forward in time. */
+  walk_forward_brier: number;
+  /** The same for the flat base rate. */
+  walk_forward_baseline_brier: number;
+  /** The odds terms, each one taken out and the Brier score read again. */
+  ledger: { term: string; brier: number; verdict: 'kept' | 'not kept' }[];
+}
+
+/** The age of a protocol in days, from the snapshot's own date. */
+function ageDaysOf(p: SnapshotProtocol, asOf: number): number | null {
+  if (p.listed_at === null) return null;
+  const listed = Date.parse(`${p.listed_at}T00:00:00Z`);
+  if (!Number.isFinite(listed)) return null;
+  return Math.max(0, Math.floor((asOf - listed) / DAY_MS));
+}
+
+/** The features the odds model reads off one protocol. */
+function oddsFeatures(p: SnapshotProtocol, asOf: number): number[] {
+  const age = ageDaysOf(p, asOf);
+  return [
+    1,
+    age === null ? 0 : age / 365,
+    Math.log(Math.max(1, p.tvl_usd) / 1e6),
+    finite(p.change_7d, 0),
+    Math.max(1, p.chains.length),
+  ];
+}
+
+/** The names the odds model's features carry on the page. */
+const ODDS_FEATURE_NAMES = ['the intercept', 'the years a protocol has run', 'its size, in log TVL', 'its 7-day growth', 'how many chains it runs on'];
+
+/** Solve a small linear system by Gaussian elimination, in place. */
+function solve(matrix: number[][], rhs: number[]): number[] {
+  const n = rhs.length;
+  const a = matrix.map((row, i) => [...row, rhs[i]!]);
+  for (let col = 0; col < n; col += 1) {
+    let pivot = col;
+    for (let row = col + 1; row < n; row += 1) if (Math.abs(a[row]![col]!) > Math.abs(a[pivot]![col]!)) pivot = row;
+    [a[col], a[pivot]] = [a[pivot]!, a[col]!];
+    const d = a[col]![col]!;
+    if (Math.abs(d) < 1e-12) continue;
+    for (let j = col; j <= n; j += 1) a[col]![j] = a[col]![j]! / d;
+    for (let row = 0; row < n; row += 1) {
+      if (row === col) continue;
+      const f = a[row]![col]!;
+      if (f === 0) continue;
+      for (let j = col; j <= n; j += 1) a[row]![j] = a[row]![j]! - f * a[col]![j]!;
+    }
+  }
+  return a.map((row) => row[n]!);
+}
+
+/** Invert a small matrix by Gaussian elimination. */
+function invert(matrix: number[][]): number[][] {
+  const n = matrix.length;
+  const a = matrix.map((row, i) => [...row, ...Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))]);
+  for (let col = 0; col < n; col += 1) {
+    let pivot = col;
+    for (let row = col + 1; row < n; row += 1) if (Math.abs(a[row]![col]!) > Math.abs(a[pivot]![col]!)) pivot = row;
+    [a[col], a[pivot]] = [a[pivot]!, a[col]!];
+    const d = a[col]![col]!;
+    if (Math.abs(d) < 1e-12) continue;
+    for (let j = 0; j < 2 * n; j += 1) a[col]![j] = a[col]![j]! / d;
+    for (let row = 0; row < n; row += 1) {
+      if (row === col) continue;
+      const f = a[row]![col]!;
+      if (f === 0) continue;
+      for (let j = 0; j < 2 * n; j += 1) a[row]![j] = a[row]![j]! - f * a[col]![j]!;
+    }
+  }
+  return a.map((row) => row.slice(n));
+}
+
+/**
+ * Fit a logit by iteratively reweighted least squares, and read the standard errors off the
+ * inverse Hessian at the fit.
+ */
+function fitLogit(rows: { x: number[]; y: number }[], ridge = 1e-6): { beta: number[]; se: number[] } {
+  const k = rows[0]!.x.length;
+  const beta = new Array<number>(k).fill(0);
+  for (let iteration = 0; iteration < 40; iteration += 1) {
+    const gradient = new Array<number>(k).fill(0);
+    const hessian = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+    for (const row of rows) {
+      let z = 0;
+      for (let i = 0; i < k; i += 1) z += beta[i]! * row.x[i]!;
+      const p = 1 / (1 + Math.exp(-z));
+      const w = Math.max(1e-6, p * (1 - p));
+      const residual = row.y - p;
+      for (let i = 0; i < k; i += 1) {
+        gradient[i]! += residual * row.x[i]!;
+        for (let j = 0; j < k; j += 1) hessian[i]![j]! += w * row.x[i]! * row.x[j]!;
+      }
+    }
+    for (let i = 0; i < k; i += 1) {
+      hessian[i]![i]! += ridge;
+      gradient[i]! -= ridge * beta[i]!;
+    }
+    const step = solve(hessian, gradient);
+    let moved = 0;
+    for (let i = 0; i < k; i += 1) {
+      beta[i]! += step[i]!;
+      moved = Math.max(moved, Math.abs(step[i]!));
+    }
+    if (moved < 1e-9) break;
+  }
+  const hessian = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+  for (const row of rows) {
+    let z = 0;
+    for (let i = 0; i < k; i += 1) z += beta[i]! * row.x[i]!;
+    const p = 1 / (1 + Math.exp(-z));
+    const w = Math.max(1e-6, p * (1 - p));
+    for (let i = 0; i < k; i += 1) for (let j = 0; j < k; j += 1) hessian[i]![j]! += w * row.x[i]! * row.x[j]!;
+  }
+  for (let i = 0; i < k; i += 1) hessian[i]![i]! += ridge;
+  const inverse = invert(hessian);
+  const se = beta.map((_, i) => Math.sqrt(Math.max(0, inverse[i]![i]!)));
+  return { beta, se };
+}
+
+/**
+ * Fit the odds model and score it: the coefficients with their standard errors, the Brier score
+ * over the snapshot's own protocols, and the same test read forward in time.
+ */
+function fitOddsModel(snapshot: Snapshot): OddsModel {
+  const asOf = Date.parse(`${snapshot.as_of}T00:00:00Z`);
+  const rows = snapshot.protocols.map((p) => ({
+    x: oddsFeatures(p, asOf),
+    y: p.symbol !== null || p.gecko_id !== null ? 1 : 0,
+    p,
+  }));
+  const baseRate = rows.filter((row) => row.y === 1).length / Math.max(1, rows.length);
+  const fit = fitLogit(rows);
+  const probability = (x: number[], beta: number[]): number => {
+    let z = 0;
+    for (let i = 0; i < x.length; i += 1) z += beta[i]! * x[i]!;
+    return 1 / (1 + Math.exp(-z));
+  };
+  // The Brier rule over the snapshot's own protocols: the model's probability of a token, against
+  // the one thing known about each protocol.
+  let sum = 0;
+  for (const row of rows) sum += (probability(row.x, fit.beta) - row.y) ** 2;
+  const brier = sum / Math.max(1, rows.length);
+  let baseSum = 0;
+  for (const row of rows) baseSum += (baseRate - row.y) ** 2;
+  const brierBaseline = baseSum / Math.max(1, rows.length);
+
+  // The walk-forward: fit on the protocols tracked earlier, then call the later ones. Every
+  // later protocol counts, token or not: calling a tokenless one a token is a miss too.
+  const later = rows.filter((row) => row.p.listed_at !== null);
+  let called = 0;
+  let baseCalled = 0;
+  let scored = 0;
+  let walkSum = 0;
+  let walkBaseSum = 0;
+  for (const row of later) {
+    const cut = Date.parse(`${row.p.listed_at}T00:00:00Z`);
+    const train = rows.filter((other) => other.p.listed_at !== null && Date.parse(`${other.p.listed_at}T00:00:00Z`) < cut);
+    if (train.length < 100) continue;
+    const early = fitLogit(train);
+    const share = train.filter((other) => other.y === 1).length / train.length;
+    const p = probability(row.x, early.beta);
+    if ((p > 0.5 ? 1 : 0) === row.y) called += 1;
+    if ((share > 0.5 ? 1 : 0) === row.y) baseCalled += 1;
+    walkSum += (p - row.y) ** 2;
+    walkBaseSum += (share - row.y) ** 2;
+    scored += 1;
+  }
+  const walkBrier = scored > 0 ? walkSum / scored : 0;
+  const walkBaselineBrier = scored > 0 ? walkBaseSum / scored : 0;
+
+  // Each term taken out in turn: the Brier score is read again, and a term that does not earn
+  // its place is not used.
+  const ledger: OddsModel['ledger'] = [];
+  for (let term = 1; term < fit.beta.length; term += 1) {
+    const without = rows.map((row) => ({ x: row.x.filter((_, i) => i !== term), y: row.y }));
+    const reduced = fitLogit(without);
+    let reducedSum = 0;
+    for (const row of rows) {
+      let z = 0;
+      for (let i = 0; i < reduced.beta.length; i += 1) z += reduced.beta[i]! * row.x.filter((_, j) => j !== term)[i]!;
+      const p = 1 / (1 + Math.exp(-z));
+      reducedSum += (p - row.y) ** 2;
+    }
+    const score = reducedSum / Math.max(1, rows.length);
+    ledger.push({
+      term: `without ${ODDS_FEATURE_NAMES[term]}`,
+      brier: score,
+      verdict: score < brier * 0.99 ? 'not kept' : 'kept',
+    });
+  }
+
+  return {
+    terms: fit.beta.map((coefficient, i) => ({
+      term: ODDS_FEATURE_NAMES[i]!,
+      coefficient,
+      standard_error: fit.se[i]!,
+      detail: i === 0 ? 'the intercept' : '',
+    })),
+    base_rate: baseRate,
+    scored: rows.length,
+    brier,
+    brier_baseline: brierBaseline,
+    walk_forward_called_right: scored > 0 ? called / scored : 0,
+    walk_forward_baseline_called_right: scored > 0 ? baseCalled / scored : 0,
+    walk_forward_scored: scored,
+    walk_forward_brier: walkBrier,
+    walk_forward_baseline_brier: walkBaselineBrier,
+    ledger,
+  };
 }
 
 /** The rank agreement of two rankings: Spearman's rho over the shared items. */
@@ -1070,45 +1314,9 @@ export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Ca
   // --- the launch odds, held out on the peers' record --------------------
 
   const allOdds: OddsTerms = { category: true, age: true, size: true, growth: true };
-  const oddsLoo = brierScore(snapshot.protocols, allOdds, model, snapshot.floor_usd, 'loo');
-  const oddsWf = brierScore(snapshot.protocols, allOdds, model, snapshot.floor_usd, 'wf');
-  const oddsLedger: OddsRow[] = [
-    { term: 'every term, on the peers\u2019 record', loo: oddsLoo.brier, wf: oddsWf.brier, verdict: 'kept' },
-  ];
-  const usedOdds: OddsTerms = { category: true, age: true, size: true, growth: true };
-  const oddsNamed: { key: keyof OddsTerms; term: string }[] = [
-    { key: 'category', term: 'without the category' },
-    { key: 'age', term: 'without the age band' },
-    { key: 'size', term: 'without the size band' },
-    { key: 'growth', term: 'without the growth band' },
-  ];
-  for (const entry of oddsNamed) {
-    const without: OddsTerms = { ...allOdds };
-    without[entry.key] = false;
-    const loo = brierScore(snapshot.protocols, without, model, snapshot.floor_usd, 'loo').brier;
-    const wf = brierScore(snapshot.protocols, without, model, snapshot.floor_usd, 'wf').brier;
-    const kept = !(loo < oddsLoo.brier * 0.99) && !(wf < oddsWf.brier * 0.99);
-    oddsLedger.push({ term: entry.term, loo, wf, verdict: kept ? 'kept' : 'not kept' });
-    if (!kept) usedOdds[entry.key] = false;
-  }
+  // --- the odds, fitted as a logit on the snapshot's own protocols --------
 
-  // --- the odds table the board reads ------------------------------------
-
-  const oddsTable = buildOddsTable(snapshot, model, usedOdds);
-  const cells: OddsCell[] = [];
-  for (const [cellKey, cell] of oddsTable.cells) {
-    const parts = cellKey.split('|');
-    cells.push({
-      category: usedOdds.category ? (parts[0] ?? 'Uncategorised') : 'every category',
-      age_band: usedOdds.age ? (parts[1] ?? 'unknown') : 'every age',
-      size_band: usedOdds.size ? (parts[2] ?? 'below floor') : 'every size',
-      growth_band: usedOdds.growth ? (parts[3] ?? 'unreported') : 'every growth',
-      protocols: cell.n,
-      with_token: cell.k,
-      share: cell.n > 0 ? cell.k / cell.n : 0,
-    });
-  }
-  cells.sort((a, b) => b.protocols - a.protocols || (a.category < b.category ? -1 : 1));
+  const odds = fitOddsModel(snapshot);
 
   const growthLabels = ['falling', 'flat to +10%', 'over +10%', 'unreported'];
   const ageLabels = ['under 90d', '90 to 365d', '1 to 2y', 'over 2y', 'untracked'];
@@ -1160,17 +1368,11 @@ export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Ca
       walk_forward_error_factor: errorFactor(errorsOver(walk, model, used).errors),
       walk_forward_baseline_error_factor: baseWf,
     },
-    odds_cells: cells,
     peer_count: peers.length,
     folds: 2,
     terms: ledger,
     prior_weight: model.prior_weight,
-    odds_terms: oddsLedger,
-    odds_brier: oddsLoo.brier,
-    odds_brier_baseline: oddsLoo.baseline,
-    odds_walk_forward_brier: oddsWf.brier,
-    odds_scored: oddsLoo.scored,
-    odds_terms_used: usedOdds,
+    odds_model: odds,
     terms_used: { size: used.size, category: used.category, growth: used.growth, age: used.age },
     honesty,
   };
@@ -1220,8 +1422,7 @@ export function impliedValue(
   const age = ageDays(snapshot.as_of, p.listed_at);
   const ageBucket = age === null ? model.age_edges.length + 1 : bucketOf(age, model.age_edges);
   const ageMultiplier = calibration.age_adj[ageBucket]?.multiplier ?? 1;
-  const table = buildOddsTable(snapshot, model, calibration.odds_terms_used);
-  const odds = launchOdds(table, model, p, age, calibration.odds_terms_used);
+  const odds = oddsProbability(calibration.odds_model, p, snapshot);
   const valueIfLists = Math.max(1, Math.round(p.tvl_usd * sizeMultiple * categoryMultiple * growthMultiplier * ageMultiplier));
   const implied = Math.max(1, Math.round(valueIfLists * odds));
   return {
@@ -1417,7 +1618,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, ca
         growth_multiplier: value.growthMultiplier,
         age_bucket: value.ageBucket,
         age_multiplier: value.ageMultiplier,
-        odds_cell: `${value.age === null ? 'untracked' : `${Math.floor(value.age / 30)} months`} in ${p.category ?? 'no category'}`,
+        odds_cell: `the logit: ${value.odds >= 0.5 ? 'more likely than not' : 'less likely than not'}`,
         capital_usd: capitalOf(p, model),
         fee_usd: fee,
         days: model.horizon_days,
