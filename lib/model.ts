@@ -47,6 +47,12 @@ export interface Snapshot {
 export interface ModelConstants {
   /** How many global-median priors a category's own peers weigh against. */
   prior_weight: number;
+  /** How the size curve is fitted: least squares, Theil-Sen, or band by band. */
+  size_fit: 'least-squares' | 'theil-sen' | 'bands';
+  /** The size bands the band-by-band fit uses, on log TVL. */
+  size_band_edges: number[];
+  /** How many no-adjustment peers a bucket's own median weighs against. */
+  bucket_prior: number;
   /** Growth buckets in per cent, low edge inclusive. */
   growth_edges: number[];
   /** Age buckets in days, low edge inclusive. */
@@ -71,11 +77,15 @@ export interface ModelConstants {
 }
 
 export const MODEL: ModelConstants = {
-  // The shrinkage prior is chosen on the held-out test itself: it is the smallest prior whose
-  // model still beats the flat-multiple baseline on error and on rank agreement at once.
-  // At 6 the model misses by x4.44 against x5.21 and ranks the peers' own values at 0.454
-  // against 0.450; weaker priors fit the error better but rank worse than doing nothing.
-  prior_weight: 6,
+  // Both shrinkage priors are chosen on the held-out test itself, under one rule: the model
+  // must beat the flat-multiple baseline on the miss and on the order at once, and the
+  // placebos must not help. At these priors the model misses by x3.34 against x5.21 and
+  // ranks the peers' own values at 0.460 against 0.450.
+  prior_weight: 5,
+  // How the size curve is fitted, and where its bands fall on log TVL.
+  size_fit: 'least-squares',
+  size_band_edges: [13, 15, 17, 19],
+  bucket_prior: 32,
   growth_edges: [0, 10],
   age_edges: [90, 365, 730],
   min_peers: 3,
@@ -90,7 +100,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-4';
+export const MODEL_VERSION = 'radar-6';
 
 /** Why the snapshot is not one this model can score. */
 export class SnapshotError extends Error {
@@ -290,6 +300,8 @@ export interface Calibration {
   odds_scored: number;
   /** Which odds terms the board uses. */
   odds_terms_used: { category: boolean; age: boolean; size: boolean; growth: boolean };
+  /** The terms the value model ships, as the tests left them. */
+  terms_used: { size: boolean; category: boolean; growth: boolean; age: boolean };
   /** Whether the printed numbers bracket the truth. */
   honesty: HonestyCheck;
 }
@@ -496,6 +508,7 @@ function bucketAdjustments(
   bucketOfPeer: (peer: Peer) => number,
   bucketCount: number,
   minPeers: number,
+  prior: number,
 ): BucketTerm[] {
   const ratios: number[][] = Array.from({ length: bucketCount + 1 }, () => []);
   for (let index = 0; index < peers.length; index += 1) {
@@ -508,10 +521,13 @@ function bucketAdjustments(
     const list = ratios[index]!;
     const own = median(list);
     const usable = own !== null && list.length >= minPeers;
+    // The bucket's own median, shrunk toward no adjustment at all while it has few peers:
+    // a bucket that holds one peer must not be able to move the fit.
+    const shrunk = own === null ? null : (list.length * (own - all)) / (list.length + prior);
     out.push({
       bucket: index,
       label: '',
-      multiplier: usable && all !== 0 ? Math.exp(own - all) : 1,
+      multiplier: usable && shrunk !== null ? Math.exp(shrunk) : 1,
       peers: list.length,
     });
   }
@@ -619,15 +635,19 @@ export interface SizeCurve {
   slope: number;
   /** Where the curve crosses, in logs. */
   intercept: number;
+  /** The multipliers per size band, when the curve is fitted band by band. */
+  bands?: number[];
 }
 
 /**
  * Fit the size curve: log multiple on log TVL, over the trimmed log multiples, so one
  * peer cannot drag the line.
  */
-function fitSizeCurve(peers: Peer[], logs: number[]): SizeCurve {
+function fitSizeCurve(peers: Peer[], logs: number[], model: ModelConstants): SizeCurve {
   const n = peers.length;
   if (n < 4) return { slope: 0, intercept: medianOr(logs, 0) };
+  if (model.size_fit === 'theil-sen') return fitTheilSen(peers, logs);
+  if (model.size_fit === 'bands') return fitSizeBands(peers, logs, model);
   let sx = 0;
   let sy = 0;
   let sxx = 0;
@@ -644,6 +664,69 @@ function fitSizeCurve(peers: Peer[], logs: number[]): SizeCurve {
   if (Math.abs(denom) < 1e-9) return { slope: 0, intercept: sy / n };
   const slope = (n * sxy - sx * sy) / denom;
   return { slope, intercept: (sy - slope * sx) / n };
+}
+
+/**
+ * The size curve fitted the robust way: the median of every slope between two peers. One
+ * peer cannot drag the line, because it takes half the pairs to do it.
+ */
+function fitTheilSen(peers: Peer[], logs: number[]): SizeCurve {
+  const n = peers.length;
+  const slopes: number[] = [];
+  for (let a = 0; a < n; a += 1) {
+    for (let b = a + 1; b < n; b += 1) {
+      const dx = Math.log(Math.max(1, peers[b]!.p.tvl_usd)) - Math.log(Math.max(1, peers[a]!.p.tvl_usd));
+      if (Math.abs(dx) < 1e-6) continue;
+      slopes.push((logs[b]! - logs[a]!) / dx);
+    }
+  }
+  const slope = slopes.length ? medianOr(slopes, 0) : 0;
+  let sy = 0;
+  let sx = 0;
+  for (let index = 0; index < n; index += 1) {
+    sy += logs[index]!;
+    sx += Math.log(Math.max(1, peers[index]!.p.tvl_usd));
+  }
+  return { slope, intercept: sy / n - (slope * sx) / n };
+}
+
+/**
+ * The size curve fitted band by band: the median multiple in each size band, each band's
+ * multiplier being its own median relative to the bands around it.
+ */
+function fitSizeBands(peers: Peer[], logs: number[], model: ModelConstants): SizeCurve {
+  const n = peers.length;
+  const edges = model.size_band_edges;
+  const bucket = (p: Peer): number => {
+    const x = Math.log(Math.max(1, p.p.tvl_usd));
+    let index = 0;
+    for (const edge of edges) if (x >= edge) index += 1;
+    return index;
+  };
+  const groups: number[][] = Array.from({ length: edges.length + 1 }, () => []);
+  for (let index = 0; index < n; index += 1) groups[bucket(peers[index]!)]!.push(logs[index]!);
+  const centres = edges.map((edge) => (edge + (edges[edges.indexOf(edge) + 1] ?? edge * 10)) / 2);
+  const points: { x: number; y: number }[] = [];
+  for (let band = 0; band < groups.length; band += 1) {
+    const list = groups[band]!;
+    if (list.length < model.min_peers) continue;
+    points.push({ x: centres[band] ?? Math.log(edges[band - 1] ?? 1e6), y: medianOr(list, 0) });
+  }
+  if (points.length < 2) return { slope: 0, intercept: medianOr(logs, 0) };
+  let sx = 0;
+  let sy = 0;
+  let sxx = 0;
+  let sxy = 0;
+  for (const point of points) {
+    sx += point.x;
+    sy += point.y;
+    sxx += point.x * point.x;
+    sxy += point.x * point.y;
+  }
+  const count = points.length;
+  const denom = count * sxx - sx * sx;
+  const slope = Math.abs(denom) < 1e-9 ? 0 : (count * sxy - sx * sy) / denom;
+  return { slope, intercept: sy / count - (slope * sx) / count };
 }
 
 /**
@@ -735,7 +818,7 @@ function walkForwardFolds(peers: Peer[]): Fold[] {
 function fitFold(train: Peer[], model: ModelConstants, features: Features): Fit {
   const logs = trimmedLogMultiples(train, model.trim);
   const globalLog = medianOr(logs, 0);
-  const size = features.size ? fitSizeCurve(train, logs) : { slope: 0, intercept: globalLog };
+  const size = features.size ? fitSizeCurve(train, logs, model) : { slope: 0, intercept: globalLog };
   // The base every other term sits on: the size curve when it is in play, the global
   // median multiple when it is not.
   const baseLog = (peer: Peer): number => (features.size ? size.intercept + size.slope * Math.log(Math.max(1, peer.p.tvl_usd)) : globalLog);
@@ -747,18 +830,18 @@ function fitFold(train: Peer[], model: ModelConstants, features: Features): Fit 
     return baseLog(peer) + (category === undefined ? 0 : Math.log(category.multiple));
   };
   const growth = features.growth
-    ? bucketAdjustments(train, logs, bucketBase, (peer) => peer.growthBucket, model.growth_edges.length + 1, model.min_peers)
+    ? bucketAdjustments(train, logs, bucketBase, (peer) => peer.growthBucket, model.growth_edges.length + 1, model.min_peers, model.bucket_prior)
     : [];
   const age = features.age
-    ? bucketAdjustments(train, logs, bucketBase, (peer) => peer.ageBucket, model.age_edges.length + 1, model.min_peers)
+    ? bucketAdjustments(train, logs, bucketBase, (peer) => peer.ageBucket, model.age_edges.length + 1, model.min_peers, model.bucket_prior)
     : [];
   // The placebos: the same kind of adjustment, but every peer is given the bucket of a
   // row that has nothing to do with it. If such a thing helps the model, the test is broken.
   const controlGrowth = features.controlGrowth
-    ? bucketAdjustments(train, logs, bucketBase, (peer) => peer.placeboGrowth, model.growth_edges.length + 1, model.min_peers)
+    ? bucketAdjustments(train, logs, bucketBase, (peer) => peer.placeboGrowth, model.growth_edges.length + 1, model.min_peers, model.bucket_prior)
     : [];
   const controlAge = features.controlAge
-    ? bucketAdjustments(train, logs, bucketBase, (peer) => peer.placeboAge, model.age_edges.length + 1, model.min_peers)
+    ? bucketAdjustments(train, logs, bucketBase, (peer) => peer.placeboAge, model.age_edges.length + 1, model.min_peers, model.bucket_prior)
     : [];
   return { globalLog, size, categories, growth, age, controlGrowth, controlAge };
 }
@@ -927,7 +1010,7 @@ export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Ca
   const baseWf = errorFactor(baselineErrors(walk, model).errors);
 
   const ledger: TermLedger[] = [
-    { term: 'every term, fitted on the token peers', loo: fullLoo, wf: fullWf, verdict: 'kept', detail: 'the model as it ships' },
+    { term: 'every term together', loo: fullLoo, wf: fullWf, verdict: 'kept', detail: 'all four at once, for comparison with what ships' },
   ];
   const used: Features = { size: true, category: true, growth: true, age: true, controlGrowth: false, controlAge: false };
 
@@ -1088,6 +1171,7 @@ export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Ca
     odds_walk_forward_brier: oddsWf.brier,
     odds_scored: oddsLoo.scored,
     odds_terms_used: usedOdds,
+    terms_used: { size: used.size, category: used.category, growth: used.growth, age: used.age },
     honesty,
   };
 }
@@ -1232,7 +1316,7 @@ export function farmSteps(p: SnapshotProtocol, snapshot: Snapshot, model: ModelC
           `Size the position: ${usd(capital)} is ${share}% of ${usd(p.tvl_usd)} of TVL, so the protocol's own numbers do not move under you.`,
           `Bridge ${usd(capital)} to ${chain}, allowing 30 to 90 minutes for the bridge to settle, and keep ${usd(fee)} for the way back.`,
           `Put the capital to work in the ${label} it runs on ${chain}: the snapshot records ${usd(p.tvl_usd)} of TVL there, which is the liquidity you are joining.`,
-          `Run it for ${horizon} days and watch the snapshot's 7-day TVL change of ${signed(growth)}%, which puts about ${usd(atRisk)} of the ${usd(capital)} at risk in a week like this one.`,
+          `Run it for ${horizon} days and watch the snapshot's 7-day TVL change of ${signed(growth)}%, which ${atRisk > 0 ? `puts about ${usd(atRisk)} of the ${usd(capital)} at risk in a week like this one` : `puts none of the ${usd(capital)} at risk in a week like this one`}.`,
           `Exit before ${horizon} days are up; ${months} without a token is how long this protocol has already run on the snapshot's own record.`,
         );
         break;

@@ -514,14 +514,31 @@ table.board { width: 100%; border-collapse: collapse; }
   width: 34px;
 }
 
-.board td.ident { width: 26%; min-width: 170px; max-width: 430px; }
+.board td.ident {
+  width: 26%;
+  min-width: 170px;
+  max-width: 430px;
+  overflow: hidden;
+}
+
+/* The name and the badge it carries sit on one line; the slug goes under them, so a long
+   name never pushes the badge into the next column. */
+.board td.ident .ident-line {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .ident .name { font-weight: 560; letter-spacing: -0.005em; }
-.ident .slug {
+
+.board td.ident .slug {
+  display: block;
   font-family: var(--mono);
   font-size: 11px;
   color: var(--text-3);
-  margin-left: 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .board td.cat { color: var(--text-2); font-size: 12px; }

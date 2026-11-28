@@ -275,9 +275,14 @@
       // Name and slug on one line: the slug was a second row of its own and cost the
       // table half its density.
       var ident = el('td', 'ident col-ident');
-      ident.appendChild(el('span', 'name', row.name));
+      var identLine = el('span', 'ident-line');
+      identLine.appendChild(el('span', 'name', row.name));
+      var badge = { 'the watchlist': 'watchlist', 'below the floor': 'below floor', 'the list leaves it out': 'not named' }[row.source] || row.source;
+      var badgeNode = el('span', 'source' + (row.on_watchlist ? ' is-watch' : ''), badge);
+      badgeNode.title = row.source;
+      identLine.appendChild(badgeNode);
+      ident.appendChild(identLine);
       ident.appendChild(el('span', 'slug', row.slug));
-      ident.appendChild(el('span', 'source' + (row.on_watchlist ? ' is-watch' : ''), row.source));
       tr.appendChild(ident);
 
       // The payload sits beside the name so the eye pairs them without travelling.
@@ -442,8 +447,6 @@
       ['TVL', usdFull(row.tvl_usd), ''],
       ['Launch odds', pct(row.launch_odds), 'accent'],
       ['Size curve', row.size_multiple.toFixed(3) + 'x', ''],
-      ['Category\u2019s own', row.category_multiple.toFixed(3) + 'x', ''],
-      ['Peers behind it', String(row.category_peers), ''],
       ['7-day change', row.change_7d === null ? '—' : signed(row.change_7d), ''],
       ['Run without a token', days(row.age_days), ''],
       ['Why it is here', row.source, '']
@@ -461,10 +464,6 @@
     chain.appendChild(el('b', null, usdFull(row.tvl_usd)));
     chain.appendChild(el('span', 'op', '×'));
     chain.appendChild(el('b', null, row.size_multiple.toFixed(3)));
-    chain.appendChild(el('span', 'op', '×'));
-    chain.appendChild(el('b', null, row.category_multiple.toFixed(3)));
-    chain.appendChild(el('span', 'op', '×'));
-    chain.appendChild(el('b', null, row.growth_multiplier.toFixed(3)));
     chain.appendChild(el('span', 'op', '×'));
     chain.appendChild(el('b', null, row.age_multiplier.toFixed(3)));
     chain.appendChild(el('span', 'op', '='));
@@ -514,10 +513,15 @@
     // The formula, and the test that keeps it honest.
     var formula = panel('The value model', 'Every term comes out of the sealed snapshot. No protocol name is special-cased.');
     var code = el('div', 'formula');
+    var used = CAL.terms_used;
+    var factors = ['tvl_usd'];
+    if (used.size) factors.push('size_multiple');
+    if (used.category) factors.push('category_multiple');
+    if (used.growth) factors.push('growth_multiplier');
+    if (used.age) factors.push('age_multiplier');
+    factors.push('launch_odds');
     code.innerHTML =
-      '<b>implied</b> <span class="op">=</span> tvl_usd <span class="op">×</span> size_multiple <span class="op">×</span> category_multiple' +
-      ' <span class="op">×</span> growth_multiplier <span class="op">×</span> age_multiplier' +
-      ' <span class="op">×</span> launch_odds';
+      '<b>implied</b> <span class="op">=</span> ' + factors.join(' <span class="op">×</span> ');
     formula.appendChild(code);
     var test = el('table');
     test.innerHTML =
@@ -548,7 +552,7 @@
     );
     var ledgerTable = el('table');
     ledgerTable.innerHTML =
-      '<thead><tr><th class="name">Term</th><th class="num">Leave one out</th><th class="num">Walk forward</th><th class="name">Verdict</th></tr></thead>';
+      '<thead><tr><th class="name">Term</th><th class="num">Leave one out</th><th class="num">Walk forward</th><th class="name">The term</th></tr></thead>';
     var ledgerBody = el('tbody');
     for (var t = 0; t < CAL.terms.length; t += 1) {
       var term = CAL.terms[t];
@@ -559,7 +563,8 @@
       row.appendChild(nameCell);
       row.appendChild(cell(term, 'x' + term.loo.toFixed(3), 'num'));
       row.appendChild(cell(term, 'x' + term.wf.toFixed(3), 'num'));
-      row.appendChild(cell(term, term.verdict, 'name ' + (term.verdict === 'kept' ? 'kept' : 'dropped')));
+      var verdictText = term.verdict === 'kept' ? 'the term is kept' : term.verdict === 'not kept' ? 'the term is dropped' : term.verdict;
+      row.appendChild(cell(term, verdictText, 'name ' + (term.verdict === 'kept' ? 'kept' : term.verdict === 'not kept' ? 'dropped' : '')));
       ledgerBody.appendChild(row);
     }
     ledgerTable.appendChild(ledgerBody);
@@ -567,7 +572,7 @@
     var ledgerNote = el('div', 'verdict-line');
     ledgerNote.appendChild(el('b', null, 'Shrinkage prior ' + CAL.prior_weight + '. '));
     ledgerNote.appendChild(document.createTextNode(
-      'A term is dropped only when taking it out helps a test by more than a per cent: a term that moves a test by less has moved nothing, and noise is not evidence.'
+      'It is chosen on the same test: the smallest prior whose model still beats the flat multiple on the miss and on the order at once. A term is dropped only when taking it out helps a test by more than a per cent: a term that moves a test by less has moved nothing, and noise is not evidence.'
     ));
     ledger.appendChild(ledgerNote);
     host.appendChild(ledger);
