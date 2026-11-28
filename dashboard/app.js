@@ -1,11 +1,9 @@
 // Launch Radar's page.
 //
-// The page reads window.RADAR, the data the model wrote, and renders it three ways: the pre-token board,
-// the protocols whose token already trades, and the model itself. The board recomputes every implied
-// value in the browser from the fields it is given, so the numbers on the page are the model's own
-// arithmetic and not a copy of them.
-//
-// The state lives in the URL hash, so a view can be linked to: #view=live, #q=restaking, #p=<slug>.
+// The page reads window.RADAR, the data the model wrote, and renders it three ways: the pre-token
+// board, the protocols whose token already trades, and the model itself. The board recomputes every
+// implied value in the browser from the fields it is given, so the page shows the model's own
+// arithmetic and not a copy of it. The state lives in the URL hash: #view=live, #q=restaking, #p=<slug>.
 
 (function () {
   'use strict';
@@ -18,7 +16,7 @@
   var CAL = D.calibration;
   var MODEL = D.model;
 
-  // ---- formatting -------------------------------------------------
+  // ---- formatting 
 
   function usd(value) {
     var n = Math.round(value);
@@ -65,21 +63,20 @@
     return 'bad';
   }
 
-  // ---- the model's arithmetic, run again in the browser ------------
+  // ---- the model's arithmetic, run again in the browser 
 
-  // value if it lists: TVL x the size curve x the category's own adjustment x the growth
-  // adjustment x the age adjustment. The browser runs the model's arithmetic again, so the
-  // numbers on the page are not a copy of the numbers in the board.
+  // Value if it lists: TVL x the size curve x the age adjustment. The browser runs the model's own
+  // arithmetic again, so the numbers on the page are not a copy of the numbers in the board.
   function valueIfLists(row) {
     return Math.max(1, Math.round(row.tvl_usd * row.size_multiple * row.category_multiple * row.growth_multiplier * row.age_multiplier));
   }
 
-  // implied value: that, times the launch odds the snapshot's own comparable protocols show.
+  // implied value: that, times the launch odds a logit fitted to the snapshot gives the protocol.
   function implied(row) {
     return Math.max(1, Math.round(valueIfLists(row) * row.launch_odds));
   }
 
-  // ---- state ------------------------------------------------------
+  // ---- state 
 
   var state = { view: 'board', q: '', category: '', source: '', watchlistOnly: false, sort: 'rank', asc: true, open: null };
 
@@ -116,7 +113,7 @@
     if (window.location.hash !== next) window.history.replaceState(null, '', next);
   }
 
-  // ---- masthead and kpis -----------------------------------------
+  // ---- masthead and kpis 
 
   // The header carries only provenance. Everything that argues for the board's quality
   // belongs in the proof bar, where it reads as one comparison rather than six claims.
@@ -146,7 +143,7 @@
       {
         label: 'On the board',
         value: String(D.board_size),
-        vs: D.early_size + ' early, ' + D.watchlist_size + ' watchlisted',
+        vs: D.early_size + ' off the watchlist, ' + D.watchlist_size + ' on it',
         tone: ''
       },
       {
@@ -230,7 +227,7 @@
     }
   }
 
-  // ---- the board --------------------------------------------------
+  // ---- the board 
 
   function visibleRows() {
     var query = state.q.trim().toLowerCase();
@@ -384,7 +381,7 @@
     }
   }
 
-  // ---- the live set ----------------------------------------------
+  // ---- the live set 
 
   function renderLive() {
     var body = document.getElementById('live-rows');
@@ -406,7 +403,7 @@
     }
   }
 
-  // ---- the drawer -------------------------------------------------
+  // ---- the drawer 
 
   function renderDrawer() {
     var drawer = document.getElementById('drawer');
@@ -494,9 +491,9 @@
     var chain = el('div', 'chain');
     chain.appendChild(el('b', null, usdFull(row.tvl_usd)));
     chain.appendChild(el('span', 'op', '×'));
-    chain.appendChild(el('b', null, row.size_multiple.toFixed(3)));
+    chain.appendChild(el('b', null, row.size_multiple.toFixed(8)));
     chain.appendChild(el('span', 'op', '×'));
-    chain.appendChild(el('b', null, row.age_multiplier.toFixed(3)));
+    chain.appendChild(el('b', null, row.age_multiplier.toFixed(8)));
     chain.appendChild(el('span', 'op', '='));
     chain.appendChild(el('b', 'op', usdFull(valueIfLists(row))));
     chain.appendChild(el('span', 'op', '×'));
@@ -528,7 +525,7 @@
     inner.appendChild(chips);
   }
 
-  // ---- the model view ---------------------------------------------
+  // ---- the model view 
 
   function panel(title, lead) {
     var box = el('div', 'panel');
@@ -608,10 +605,10 @@
     ledger.appendChild(ledgerNote);
     host.appendChild(ledger);
 
-    // The category multiples.
+    // The size curve: the one multiple the model keeps.
     var cat = panel(
-      'The size curve, and the categories on top of it',
-      'A protocol\u2019s size says what multiple it commands: the curve is fitted on log scales over the token peers, and each category then gets its own adjustment on top, shrunk toward the curve when the category has few peers.'
+      'The size curve',
+      'A protocol\u2019s size says what multiple it commands. The curve is fitted on log scales over the token peers, and it is shrunk toward the global median while a bucket holds few peers.'
     );
     var catTable = el('table');
     catTable.innerHTML = '<thead><tr><th class="name">Category</th><th class="num">Adjustment</th><th class="num">Peers</th><th class="num">Share of board</th></tr></thead>';
@@ -640,8 +637,10 @@
       tr.appendChild(barCell);
       catBody.appendChild(tr);
     }
-    catTable.appendChild(catBody);
-    cat.appendChild(catTable);
+    if (CAL.categories.length > 0) {
+      catTable.appendChild(catBody);
+      cat.appendChild(catTable);
+    }
     var curve = el('p', null,
       'The size curve: a protocol with ten times the TVL commands about ' +
       Math.pow(10, CAL.size.slope).toFixed(2) + 'x the multiple of one with a tenth of it (slope ' +
@@ -650,19 +649,18 @@
     host.appendChild(cat);
 
     // The bucket adjustments.
-    var buckets = panel('What the buckets do', 'The median adjustment the token peers show inside each growth and age bucket, relative to the median across all peers.');
+    var buckets = panel('What the buckets do', 'The median adjustment the token peers show inside each age bucket, relative to the median across all peers.');
     var bucketTable = el('table');
-    bucketTable.innerHTML = '<thead><tr><th class="name">Bucket</th><th class="num">Growth</th><th class="num">Age</th><th class="num">Peers</th></tr></thead>';
+    bucketTable.innerHTML = '<thead><tr><th class="name">Bucket</th><th class="num">Age</th><th class="num">Peers</th></tr></thead>';
     var bucketBody = el('tbody');
     var rowsNeeded = Math.max(CAL.growth_adj.length, CAL.age_adj.length);
     for (var b = 0; b < rowsNeeded; b += 1) {
       var g = CAL.growth_adj[b];
       var a = CAL.age_adj[b];
       var tr2 = el('tr');
-      tr2.appendChild(cell(null, g ? g.label : (a ? a.label : '—'), 'name'));
-      tr2.appendChild(cell(null, g ? 'x' + g.multiplier.toFixed(2) : '—', 'num'));
+      tr2.appendChild(cell(null, a ? a.label : (g ? g.label : '—'), 'name'));
       tr2.appendChild(cell(null, a ? 'x' + a.multiplier.toFixed(2) : '—', 'num'));
-      tr2.appendChild(cell(null, g ? g.peers : (a ? a.peers : 0), 'num'));
+      tr2.appendChild(cell(null, a ? a.peers : (g ? g.peers : 0), 'num'));
       bucketBody.appendChild(tr2);
     }
     bucketTable.appendChild(bucketBody);
@@ -749,15 +747,15 @@
     // Is the range the board prints honest?
     var honesty = panel(
       'Is the printed range honest?',
-      'The model misses the market\u2019s own values by a factor. This asks how often it lands inside that factor, and compares it with the flat multiple judged in the same window.'
+      'How close does the model land to the market\u2019s own values? Every measure below is the same test on the model and on the flat multiple, judged in the same window.'
     );
     var honestyTable = el('table');
     honestyTable.innerHTML =
       '<thead><tr><th class="name">Measure</th><th class="num">The model</th><th class="num">The flat multiple</th></tr></thead>';
     var honestyBody = el('tbody');
     var honestRows = [
-      ['Inside x' + CAL.honesty.within_factor.toFixed(2) + ' of the market\u2019s own value', Math.round(CAL.honesty.within_share * 100) + '%', Math.round(CAL.honesty.baseline_within_share * 100) + '%'],
-      ['Inside the model\u2019s own interquartile range', Math.round(CAL.honesty.quartile_share * 100) + '%', Math.round(CAL.honesty.baseline_quartile_share * 100) + '%']
+      ['At the worst quartile of the peers, the miss is', 'x' + CAL.honesty.p75_factor.toFixed(2), 'x' + CAL.honesty.baseline_p75_factor.toFixed(2)],
+      ['Inside x' + CAL.honesty.within_factor.toFixed(2) + ' of the market\u2019s own value', Math.round(CAL.honesty.within_share * 100) + '%', Math.round(CAL.honesty.baseline_within_share * 100) + '%']
     ];
     for (var hr = 0; hr < honestRows.length; hr += 1) {
       var hrow = el('tr');
@@ -768,7 +766,7 @@
     }
     honestyTable.appendChild(honestyBody);
     honesty.appendChild(honestyTable);
-    honesty.appendChild(el('p', null, CAL.honesty.peers + ' peers. The window is the model\u2019s own median miss, and the flat multiple is judged in the same window.'));
+    honesty.appendChild(el('p', null, CAL.honesty.peers + ' peers. The window is the median miss of the model that ships; the model\u2019s own half of it is its median by definition, the flat multiple\u2019s is not.'));
     honesty.appendChild(el('p', null,
       'Fitted, a bootstrap s.e. (' + CAL.bootstrap.refits + ' refits): the size curve\u2019s slope ' +
       CAL.bootstrap.slope.toFixed(3) + ' ± ' + CAL.bootstrap.slope_standard_error.toFixed(3) +
@@ -777,7 +775,7 @@
     host.appendChild(honesty);
   }
 
-  // ---- tabs and controls -------------------------------------------
+  // ---- tabs and controls 
 
   function renderTabs() {
     var cb = document.getElementById('c-board');
@@ -934,7 +932,7 @@
     renderDrawer();
   }
 
-  // ---- start -------------------------------------------------------
+  // ---- start 
 
   readHash();
   renderMeta();

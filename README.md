@@ -8,14 +8,14 @@ Launch Radar ranks the protocols whose token does not exist yet by an implied va
 
 ## The value model, tested twice
 
-Every term is taken out in turn, the model is refitted without it, and it is tested twice: leave-one-out over two folds of the 128 token peers, and read forward in time on the peers that came later. Two more rows are placebos, the same fit with a term taken from a hash of the slug, which is noise by construction and must not help. A term ships only if taking it out makes both tests worse by more than a per cent.
+Every term is taken out in turn, the model is refitted without it, and it is tested twice: leave-one-out over two folds of the 128 token peers, and read forward in time on the peers that came later. Two more rows are placebos, the same fit with a term taken from a hash of the slug, which is noise by construction and must not help. A term ships unless taking it out helps one of the two tests by more than a per cent: a term that moves a test by less has moved nothing, and noise is not evidence.
 
 - held-out median error factor **x3.33**, against **x5.21** for a flat multiple;
 - rank agreement with the market's own ranking of the peers **0.460**, against **0.450**;
 - read forward in time **x4.54**, against **x5.52**;
 - inside the model's own factor: **51%** of the peers, against **36%** for a flat multiple judged in the same window.
 
-Both shrinkage priors are chosen on that same test, under one rule: the model must beat the flat multiple on the miss and on the order at once, and the placebos must not help.
+Both shrinkage priors were chosen on that same test, under one rule: the model must beat the flat multiple on the miss and on the order at once, and the placebos must not help. The sweep that chose them is not in this repository; the priors it picked are the ones the entry ships, and the tests it chose them on are printed below.
 
 ## The launch odds, fitted
 

@@ -3,22 +3,26 @@
 // Everything the board says comes from the snapshot's own figures. No protocol name is special-cased:
 // the same functions score every row.
 //
-//   peers       the protocols that already record a token (mcap_usd). They are kept apart and never
-//               mixed into the ranked board: their value is the market's own, not a model's.
-//   multiple    for each category, the median mcap/tvl of its token peers, shrunk toward the global
-//               median multiple while a category has few peers (prior weight PRIOR_WEIGHT). The fit is
-//               in log space: multiples are heavy-tailed, so their median is taken on the log scale.
-//   growth adj  the median (peer multiple / its category multiple) of the token peers in each growth
-//               bucket, normalised by the median of that ratio over all token peers.
-//   age adj     the same, over age buckets: how long a protocol has already run.
-//   launch odds the share of comparable protocols in the snapshot that already carry a token, read
-//               from the same snapshot by category, size band and age band.
-//   implied     tvl_usd x category multiple x growth adj x age adj x launch odds, rounded to whole
-//               dollars: what the protocol is worth, expected, if its token ever lists.
+//   peers       the protocols whose token the market already prices (mcap_usd). They are kept apart
+//               and never mixed into the ranked board: their value is the market's own, not a
+//               model's, and they are what the model is fitted on and then tested against.
+//   size curve  one multiple as a function of size: the slope of log(mcap/tvl) on log(tvl) over the
+//               peers, fitted in log space because multiples are heavy-tailed, and shrunk toward the
+//               global median while a bucket holds few peers (prior weight PRIOR_WEIGHT).
+//   age adj     the median adjustment the token peers show inside each age bucket, relative to the
+//               median across all peers.
+//   launch odds a logit fitted on all the snapshot's own protocols: does a protocol record a token,
+//               and if so how likely is a protocol like this one to have one. Its terms are the years
+//               it has run, its size, its seven-day growth and how many chains it runs on.
+//   implied     tvl_usd x size_multiple x age_multiplier x launch_odds, rounded to whole dollars:
+//               what the protocol is worth, expected, if its token ever lists.
 //
-// The multiples are fitted on the token peers and then tested on them twice, in two folds: the median
-// error factor and the rank agreement of a fitted multiple against the market's own, against a naive
-// global-median baseline. The dashboard shows both.
+// Every term is taken out in turn, the model refitted without it and tested twice: leave-one-out
+// over two folds of the token peers, and read forward in time on the peers that came later. Two more
+// rows are placebos, the same fit with a term taken from a hash of the slug, which is noise by
+// construction and must not help. A term ships unless taking it out helps one of the two tests by
+// more than a per cent: a term that moves a test by less has moved nothing, and noise is not
+// evidence. The dashboard prints the ledger, both tests, the placebos and the fit's own numbers.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -274,10 +278,10 @@ export interface HonestyCheck {
   within_share: number;
   /** The same for the flat-multiple baseline. */
   baseline_within_share: number;
-  /** The share of the peers inside the model's own interquartile range of the miss. */
-  quartile_share: number;
+  /** The error factor at the worst quartile of the peers. */
+  p75_factor: number;
   /** The same for the baseline. */
-  baseline_quartile_share: number;
+  baseline_p75_factor: number;
   /** The peers the check ran on. */
   peers: number;
 }
@@ -427,8 +431,10 @@ export interface Accounting {
   lanes: Lane[];
   on_board: number;
   live: number;
-  left_out_above_floor: number;
-  left_out_below_floor: number;
+  /** On the board, above the floor, and not named by the house's list. */
+  not_named_above_floor: number;
+  /** On the board, below the floor: the early protocols the radar is for. */
+  below_the_floor: number;
 }
 
 /** Everything the dashboard needs. */
@@ -1363,20 +1369,21 @@ export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Ca
   // --- is the printed number honest? -------------------------------------
 
   const sorted = [...modelErrors].sort((a, b) => a - b);
-  const p75 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.75))] ?? 0;
-  // Both models are judged in the same window: the factor the fitted model misses by.
-  const window = Math.log(fullLoo);
+  // The window is the factor the model that ships misses by: its own median miss over the folds.
+  const shippedFactor = errorFactor(modelErrors);
+  const window = Math.log(shippedFactor);
   const within = sorted.filter((e) => e <= window).length;
   const baseSorted = [...baseline.errors].sort((a, b) => a - b);
   const baseWithin = baseSorted.filter((e) => e <= window).length;
-  const inside = sorted.filter((e) => e <= p75).length;
-  const baseP75 = baseSorted[Math.min(baseSorted.length - 1, Math.floor(baseSorted.length * 0.75))] ?? 0;
+  // The worst quartile of the peers: the factor the model misses by when it misses badly.
+  const p75Log = sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.75) - 1)] ?? 0;
+  const baseP75Log = baseSorted[Math.min(baseSorted.length - 1, Math.ceil(baseSorted.length * 0.75) - 1)] ?? 0;
   const honesty: HonestyCheck = {
-    within_factor: fullLoo,
+    within_factor: shippedFactor,
     within_share: within / Math.max(1, sorted.length),
     baseline_within_share: baseWithin / Math.max(1, baseSorted.length),
-    quartile_share: inside / Math.max(1, sorted.length),
-    baseline_quartile_share: baseSorted.filter((e) => e <= baseP75).length / Math.max(1, baseSorted.length),
+    p75_factor: Math.exp(p75Log),
+    baseline_p75_factor: Math.exp(baseP75Log),
     peers: sorted.length,
   };
 
@@ -1845,10 +1852,10 @@ function bootstrapRanges(
   for (let index = 0; index < board.length; index += 1) {
     const row = board[index]!;
     const list = samples[index]!.slice().sort((a, b) => a - b);
-    const low = list[Math.floor(list.length * 0.25)] ?? row.implied_value_usd;
-    const high = list[Math.min(list.length - 1, Math.floor(list.length * 0.75))] ?? row.implied_value_usd;
-    const low90 = list[Math.floor(list.length * 0.1)] ?? row.implied_value_usd;
-    const high90 = list[Math.min(list.length - 1, Math.floor(list.length * 0.9))] ?? row.implied_value_usd;
+    const low = list[Math.min(list.length - 1, Math.ceil(list.length * 0.25) - 1)] ?? row.implied_value_usd;
+    const high = list[Math.min(list.length - 1, Math.ceil(list.length * 0.75) - 1)] ?? row.implied_value_usd;
+    const low90 = list[Math.min(list.length - 1, Math.ceil(list.length * 0.1) - 1)] ?? row.implied_value_usd;
+    const high90 = list[Math.min(list.length - 1, Math.ceil(list.length * 0.9) - 1)] ?? row.implied_value_usd;
     const rankList = (ranks[index] ?? []).slice().sort((a, b) => a - b);
     const rankLow = rankList[0] ?? row.rank;
     const rankHigh = rankList[rankList.length - 1] ?? row.rank;
@@ -1867,7 +1874,11 @@ function bootstrapRanges(
       refits,
       slope,
       slope_standard_error: spread,
-      median_width_share: widths.length ? widths[Math.floor(widths.length / 2)]! : 0,
+      median_width_share: widths.length
+        ? widths.length % 2 === 1
+          ? widths[Math.floor(widths.length / 2)]!
+          : (widths[widths.length / 2 - 1]! + widths[widths.length / 2]!) / 2
+        : 0,
     },
   };
 }
@@ -1938,10 +1949,12 @@ export function integrityChecks(
     detail: `${covered} of ${snapshot.watchlist.length} on the board`,
     ok: covered === snapshot.watchlist.length,
   });
+  const withToken = snapshot.protocols.filter((p) => p.symbol !== null || p.gecko_id !== null).length;
+  const priced = snapshot.protocols.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0).length;
   checks.push({
     name: 'the peers the model is fitted on',
-    detail: `${calibration.peer_count} of ${snapshot.protocols.length} protocols record a token`,
-    ok: calibration.peer_count > 0,
+    detail: `${priced} of ${snapshot.protocols.length} protocols have a priced token; ${withToken} record one`,
+    ok: calibration.peer_count === priced,
   });
   if (checksum !== undefined) {
     checks.push({
@@ -1974,7 +1987,7 @@ export function accounting(snapshot: Snapshot, board: BoardRow[]): Accounting {
   const lanes: Lane[] = [];
   let watch = 0;
   let early = 0;
-  let leftOut = 0;
+  let named = 0;
   let live = 0;
   let priced = 0;
   let excluded = 0;
@@ -1982,7 +1995,7 @@ export function accounting(snapshot: Snapshot, board: BoardRow[]): Accounting {
     if (onBoard.has(p.slug)) {
       if (snapshot.watchlist.includes(p.slug)) watch += 1;
       else if (p.tvl_usd < snapshot.floor_usd) early += 1;
-      else leftOut += 1;
+      else named += 1;
       continue;
     }
     if (p.mcap_usd !== null && p.mcap_usd > 0) live += 1;
@@ -1990,8 +2003,8 @@ export function accounting(snapshot: Snapshot, board: BoardRow[]): Accounting {
     else excluded += 1;
   }
   lanes.push({ label: 'the watchlist\u2019s 40', detail: 'at or above the floor, and the house\u2019s rule keeps them', count: watch, tone: 'watch' });
-  lanes.push({ label: 'below the floor', detail: 'no token recorded, and they are the early ones the radar is for', count: early, tone: 'early' });
-  lanes.push({ label: 'the list leaves out', detail: 'no token recorded, above the floor, and the house\u2019s list does not name them', count: leftOut, tone: 'left' });
+  lanes.push({ label: 'below the floor', detail: 'no token recorded, below the floor, and the board ranks them anyway', count: early, tone: 'early' });
+  lanes.push({ label: 'above the floor, not on the list', detail: 'the house\u2019s list does not name them, and the board still ranks them', count: named, tone: 'left' });
   lanes.push({ label: 'the market prices the token', detail: 'the market\u2019s own value, and the peers every multiple is fitted against', count: live, tone: 'live' });
   lanes.push({ label: 'the record carries a token', detail: 'a token the market does not price, so there is no launch to farm', count: priced, tone: 'left' });
   lanes.push({ label: 'a version, a bridge, an exchange\u2019s own or a staked pool', detail: 'the house\u2019s rule keeps them out, so the board does not rank them', count: excluded, tone: 'left' });
@@ -2003,8 +2016,8 @@ export function accounting(snapshot: Snapshot, board: BoardRow[]): Accounting {
     protocols: snapshot.protocols.length,
     on_board: board.length,
     live,
-    left_out_above_floor: leftOut,
-    left_out_below_floor: early,
+    not_named_above_floor: named,
+    below_the_floor: early,
     lanes,
   };
 }

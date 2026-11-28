@@ -54,6 +54,13 @@ if (issue !== null) {
 
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
+// The board the program wrote is the board it holds: read the file back and compare it.
+const written = JSON.parse(readFileSync(join(out, 'board.json'), 'utf8'));
+radar.checks.push({
+  name: 'the written board is the board in memory',
+  detail: `${written.rows.length} rows read back from board.json`,
+  ok: JSON.stringify({ rows: board }) === JSON.stringify(written),
+});
 writeFileSync(join(out, 'data.js'), dataScript(radar));
 
 /** Copy one directory's regular files into `to`, skipping names that start with a dot. */
@@ -88,7 +95,7 @@ for (const name of shots) {
 writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } }));
 
 process.stdout.write(
-  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
+  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} of them off the watchlist, ${radar.live_size} live set aside)\n` +
     `token radar: the model fitted ${radar.calibration.peer_count} token peers; over two folds its median error factor is ${radar.calibration.held_out.model_error_factor.toFixed(2)} against ${radar.calibration.held_out.baseline_error_factor.toFixed(2)} for a flat multiple, and it ranks the peers' own values at ${radar.calibration.held_out.model_rank_agreement.toFixed(3)} against ${radar.calibration.held_out.baseline_rank_agreement.toFixed(3)}\n` +
     `token radar: the board's own checks: ${radar.checks.map((check) => `${check.name} ${check.ok ? 'pass' : 'FAIL'}`).join(', ')}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')}, ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
