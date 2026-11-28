@@ -305,6 +305,18 @@ export interface Calibration {
   honesty: HonestyCheck;
   /** What the bootstrap says: the model's own spread. */
   bootstrap: Bootstrap;
+  /** The token peers, so a reader can see the nearest priced ones. */
+  peers: PeerRow[];
+}
+
+/** One token peer: the protocols whose token already trades, and what the market pays. */
+export interface PeerRow {
+  slug: string;
+  name: string;
+  category: string | null;
+  tvl_usd: number;
+  mcap_usd: number;
+  multiple: number;
 }
 
 /** One row of board.json: the ranked board's row. */
@@ -329,6 +341,12 @@ export interface BoardRow {
   /** The 25th and 75th percentile of the implied value, from the bootstrap. */
   value_p25_usd: number;
   value_p75_usd: number;
+  /** The 10th and 90th percentile: the wide band. */
+  value_p10_usd: number;
+  value_p90_usd: number;
+  /** The best and worst rank the row takes across the bootstrap refits. */
+  rank_low: number;
+  rank_high: number;
   launch_odds: number;
   model: {
     size_multiple: number;
@@ -366,6 +384,10 @@ export interface RadarRow {
   value_if_lists_usd: number;
   value_p25_usd: number;
   value_p75_usd: number;
+  value_p10_usd: number;
+  value_p90_usd: number;
+  rank_low: number;
+  rank_high: number;
   launch_odds: number;
   source: 'the watchlist' | 'below the floor' | 'the list leaves it out';
   size_multiple: number;
@@ -1382,6 +1404,14 @@ export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Ca
     odds_model: odds,
     terms_used: { size: used.size, category: used.category, growth: used.growth, age: used.age },
     bootstrap: { refits: 0, slope: production.size.slope, slope_standard_error: 0, median_width_share: 0 },
+    peers: peers.map((peer) => ({
+      slug: peer.p.slug,
+      name: peer.p.name,
+      category: peer.p.category,
+      tvl_usd: peer.p.tvl_usd,
+      mcap_usd: peer.p.mcap_usd ?? 0,
+      multiple: peer.multiple,
+    })),
     honesty,
   };
 }
@@ -1618,6 +1648,10 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL, ca
       value_if_lists_usd: value.valueIfLists,
       value_p25_usd: value.implied,
       value_p75_usd: value.implied,
+      value_p10_usd: value.implied,
+      value_p90_usd: value.implied,
+      rank_low: index + 1,
+      rank_high: index + 1,
       launch_odds: value.odds,
       model: {
         size_multiple: value.sizeMultiple,
@@ -1676,6 +1710,10 @@ export function radarRow(row: BoardRow, watchlist: Set<string>): RadarRow {
     value_if_lists_usd: row.value_if_lists_usd,
     value_p25_usd: row.value_p25_usd,
     value_p75_usd: row.value_p75_usd,
+    value_p10_usd: row.value_p10_usd,
+    value_p90_usd: row.value_p90_usd,
+    rank_low: row.rank_low,
+    rank_high: row.rank_high,
     launch_odds: row.launch_odds,
     source: row.source,
     size_multiple: row.model.size_multiple,
@@ -1714,6 +1752,14 @@ export interface Range {
   low: number;
   /** The 75th percentile of the refitted values. */
   high: number;
+  /** The 10th percentile of the refitted values. */
+  low90: number;
+  /** The 90th percentile of the refitted values. */
+  high90: number;
+  /** The best rank the row takes across the refits. */
+  rankLow: number;
+  /** The worst rank the row takes across the refits. */
+  rankHigh: number;
 }
 
 /** The odds features of a board row, from the fields the row carries. */
@@ -1764,6 +1810,7 @@ function bootstrapRanges(
     controlAge: false,
   };
   const samples: number[][] = board.map(() => []);
+  const ranks: number[][] = board.map(() => []);
   const slopes: number[] = [];
   for (let draw = 0; draw < refits; draw += 1) {
     const resampled: Peer[] = [];
@@ -1788,6 +1835,10 @@ function bootstrapRanges(
       const odds = 1 / (1 + Math.exp(-z));
       samples[index]!.push(Math.max(1, Math.round(row.tvl_usd * size * age * odds)));
     }
+    // Where each row sits when the refitted model is the one that ranks the board.
+    const refitted = board.map((row, index) => ({ index, value: samples[index]![samples[index]!.length - 1]! }));
+    refitted.sort((a, b) => b.value - a.value);
+    refitted.forEach((entry, position) => ranks[entry.index]!.push(position + 1));
   }
   const ranges = new Map<string, Range>();
   const widths: number[] = [];
@@ -1796,7 +1847,12 @@ function bootstrapRanges(
     const list = samples[index]!.slice().sort((a, b) => a - b);
     const low = list[Math.floor(list.length * 0.25)] ?? row.implied_value_usd;
     const high = list[Math.min(list.length - 1, Math.floor(list.length * 0.75))] ?? row.implied_value_usd;
-    ranges.set(row.slug, { low, high });
+    const low90 = list[Math.floor(list.length * 0.1)] ?? row.implied_value_usd;
+    const high90 = list[Math.min(list.length - 1, Math.floor(list.length * 0.9))] ?? row.implied_value_usd;
+    const rankList = (ranks[index] ?? []).slice().sort((a, b) => a - b);
+    const rankLow = rankList[0] ?? row.rank;
+    const rankHigh = rankList[rankList.length - 1] ?? row.rank;
+    ranges.set(row.slug, { low, high, low90, high90, rankLow, rankHigh });
     widths.push((high - low) / Math.max(1, row.implied_value_usd));
   }
   widths.sort((a, b) => a - b);
@@ -1969,6 +2025,10 @@ export function buildRadar(
     if (range === undefined) continue;
     row.value_p25_usd = range.low;
     row.value_p75_usd = range.high;
+    row.value_p10_usd = range.low90;
+    row.value_p90_usd = range.high90;
+    row.rank_low = range.rankLow;
+    row.rank_high = range.rankHigh;
   }
   calibration.bootstrap = bootstrap;
   const live = liveRows(snapshot);

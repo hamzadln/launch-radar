@@ -445,6 +445,10 @@
 
     inner.appendChild(el('h2', null, row.name));
     inner.appendChild(el('p', 'sub', row.slug + ' — ' + (row.category || 'no category') + ' — ' + (row.chains.join(', ') || 'no chain named')));
+    var rankLine = el('p', 'rank-line');
+    rankLine.appendChild(el('b', null, '#' + row.rank + ' of ' + ROWS.length + ' by implied value'));
+    rankLine.appendChild(document.createTextNode(' · rank ' + row.rank_low + '–' + row.rank_high + ' across ' + CAL.bootstrap.refits + ' bootstrap refits'));
+    inner.appendChild(rankLine);
 
     var stats = el('dl', 'stat-grid');
     var pairs = [
@@ -465,7 +469,28 @@
     }
     inner.appendChild(stats);
 
-    inner.appendChild(el('h3', null, 'How this number is built'));
+    // The implied value, with the three bands the bootstrap gives it.
+    var valuePanel = el('div', 'value-panel');
+    valuePanel.appendChild(el('div', 'value-lead', usdFull(implied(row))));
+    valuePanel.appendChild(el('div', 'value-note', 'a model estimate'));
+    var bands = el('dl', 'bands');
+    var bandRows = [
+      ['Token odds', pct(row.launch_odds)],
+      ['P25–P75', usdFull(row.value_p25_usd) + ' – ' + usdFull(row.value_p75_usd)],
+      ['P10–P90', usdFull(row.value_p10_usd) + ' – ' + usdFull(row.value_p90_usd)],
+      ['Value if it lists', usdFull(valueIfLists(row))]
+    ];
+    for (var b = 0; b < bandRows.length; b += 1) {
+      var band = el('div');
+      band.appendChild(el('dt', null, bandRows[b][0]));
+      band.appendChild(el('dd', null, bandRows[b][1]));
+      bands.appendChild(band);
+    }
+    valuePanel.appendChild(bands);
+    valuePanel.appendChild(el('p', 'note', 'Recomputed in this browser: it equals board.json. DefiLlama records no token for this protocol, which is not proof it has none; the odds are its peers\u2019 record, not a forecast.'));
+    inner.appendChild(valuePanel);
+
+    inner.appendChild(el('h3', null, 'How this number is made'));
     var chain = el('div', 'chain');
     chain.appendChild(el('b', null, usdFull(row.tvl_usd)));
     chain.appendChild(el('span', 'op', '×'));
