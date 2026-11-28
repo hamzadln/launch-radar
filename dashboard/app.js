@@ -67,9 +67,11 @@
 
   // ---- the model's arithmetic, run again in the browser ------------
 
-  // value if it lists: TVL x category multiple x growth adjustment x age adjustment.
+  // value if it lists: TVL x the size curve x the category's own adjustment x the growth
+  // adjustment x the age adjustment. The browser runs the model's arithmetic again, so the
+  // numbers on the page are not a copy of the numbers in the board.
   function valueIfLists(row) {
-    return Math.max(1, Math.round(row.tvl_usd * row.category_multiple * row.growth_multiplier * row.age_multiplier));
+    return Math.max(1, Math.round(row.tvl_usd * row.size_multiple * row.category_multiple * row.growth_multiplier * row.age_multiplier));
   }
 
   // implied value: that, times the launch odds the snapshot's own comparable protocols show.
@@ -79,7 +81,7 @@
 
   // ---- state ------------------------------------------------------
 
-  var state = { view: 'board', q: '', category: '', watchlistOnly: false, sort: 'rank', asc: true, open: null };
+  var state = { view: 'board', q: '', category: '', source: '', watchlistOnly: false, sort: 'rank', asc: true, open: null };
 
   function readHash() {
     var raw = window.location.hash.replace(/^#/, '');
@@ -92,6 +94,7 @@
       if (key === 'view') state.view = value;
       else if (key === 'q') state.q = value;
       else if (key === 'category') state.category = value;
+      else if (key === 'src') state.source = value;
       else if (key === 'p') state.open = value;
       else if (key === 'wl') state.watchlistOnly = value === '1';
       else if (key === 'sort') state.sort = value;
@@ -104,6 +107,7 @@
     if (state.view !== 'board') parts.push('view=' + encodeURIComponent(state.view));
     if (state.q) parts.push('q=' + encodeURIComponent(state.q));
     if (state.category) parts.push('category=' + encodeURIComponent(state.category));
+    if (state.source) parts.push('src=' + encodeURIComponent(state.source));
     if (state.watchlistOnly) parts.push('wl=1');
     if (state.sort !== 'rank') parts.push('sort=' + encodeURIComponent(state.sort));
     if (state.asc) parts.push('dir=asc');
@@ -158,9 +162,9 @@
         tone: better ? 'accent' : ''
       },
       {
-        label: 'Rank agreement',
-        value: held.model_rank_agreement.toFixed(3),
-        vs: 'against ' + held.baseline_rank_agreement.toFixed(3) + ' flat',
+        label: 'Inside its own factor',
+        value: Math.round(CAL.honesty.within_share * 100) + '%',
+        vs: 'against ' + Math.round(CAL.honesty.baseline_within_share * 100) + '% for a flat multiple',
         tone: 'accent'
       },
       {
@@ -181,6 +185,45 @@
     }
   }
 
+  // The accounting band: the snapshot's protocols, every one of them, in named lanes.
+  function renderAccounting() {
+    var bar = document.getElementById('accounting');
+    var legend = document.getElementById('lanes');
+    var total = D.protocol_count;
+    document.getElementById('acct-total').textContent = String(total);
+    var lanes = D.accounting.lanes;
+    var onBoard = D.accounting.on_board;
+    document.getElementById('acct-note').textContent =
+      onBoard + ' on the board, ' + (total - onBoard) + ' left out with a reason';
+    for (var i = 0; i < lanes.length; i += 1) {
+      var lane = lanes[i];
+      var share = (lane.count / total) * 100;
+      var seg = el('div', 'seg tone-' + lane.tone, share > 4 ? String(lane.count) : '');
+      seg.style.width = share + '%';
+      seg.title = lane.label + ': ' + lane.count + ' — ' + lane.detail;
+      bar.appendChild(seg);
+      var item = el('li');
+      item.appendChild(el('span', 'dot tone-' + lane.tone));
+      item.appendChild(el('span', 'n', String(lane.count)));
+      item.appendChild(el('span', null, lane.label));
+      item.appendChild(el('span', 'what', '— ' + lane.detail));
+      legend.appendChild(item);
+    }
+  }
+
+  // The integrity strip: the board's own checks, run over the rows it wrote.
+  function renderChecks() {
+    var list = document.getElementById('checks');
+    for (var i = 0; i < D.checks.length; i += 1) {
+      var check = D.checks[i];
+      var item = el('li', check.ok ? null : 'bad');
+      item.appendChild(el('span', 'mark', check.ok ? '✓' : '✗'));
+      item.appendChild(el('span', null, check.name));
+      item.appendChild(el('span', 'what', '— ' + check.detail));
+      list.appendChild(item);
+    }
+  }
+
   // ---- the board --------------------------------------------------
 
   function visibleRows() {
@@ -190,6 +233,7 @@
       var row = ROWS[i];
       if (state.watchlistOnly && !row.on_watchlist) continue;
       if (state.category && (row.category || 'Uncategorised') !== state.category) continue;
+      if (state.source && row.source !== state.source) continue;
       if (query) {
         var haystack = (row.name + ' ' + row.slug + ' ' + (row.category || '') + ' ' + row.chains.join(' ')).toLowerCase();
         if (haystack.indexOf(query) === -1) continue;
@@ -233,6 +277,7 @@
       var ident = el('td', 'ident col-ident');
       ident.appendChild(el('span', 'name', row.name));
       ident.appendChild(el('span', 'slug', row.slug));
+      ident.appendChild(el('span', 'source' + (row.on_watchlist ? ' is-watch' : ''), row.source));
       tr.appendChild(ident);
 
       // The payload sits beside the name so the eye pairs them without travelling.
@@ -250,6 +295,11 @@
 
       tr.appendChild(cell(row, days(row.age_days), 'num col-age'));
       tr.appendChild(cell(row, pct(row.launch_odds), 'num odds col-odds'));
+
+      var rate = el('td', 'num col-rate');
+      rate.appendChild(document.createTextNode((row.net_per_hour_usd < 0 ? '-$' : '$') + Math.abs(row.net_per_hour_usd).toFixed(2)));
+      rate.appendChild(el('small', null, 'per hour'));
+      tr.appendChild(rate);
 
       var verdict = el('td', 'col-verdict');
       var v = el('div', 'verdict ' + verdictClass(row.verdict));
@@ -391,10 +441,12 @@
       ['Value if it lists', usdFull(valueIfLists(row)), ''],
       ['TVL', usdFull(row.tvl_usd), ''],
       ['Launch odds', pct(row.launch_odds), 'accent'],
-      ['Category multiple', row.category_multiple.toFixed(3) + 'x', ''],
+      ['Size curve', row.size_multiple.toFixed(3) + 'x', ''],
+      ['Category\u2019s own', row.category_multiple.toFixed(3) + 'x', ''],
       ['Peers behind it', String(row.category_peers), ''],
       ['7-day change', row.change_7d === null ? '—' : signed(row.change_7d), ''],
-      ['Run without a token', days(row.age_days), '']
+      ['Run without a token', days(row.age_days), ''],
+      ['Why it is here', row.source, '']
     ];
     for (var p = 0; p < pairs.length; p += 1) {
       var stat = el('div', 'stat');
@@ -407,6 +459,8 @@
     inner.appendChild(el('h3', null, 'How this number is built'));
     var chain = el('div', 'chain');
     chain.appendChild(el('b', null, usdFull(row.tvl_usd)));
+    chain.appendChild(el('span', 'op', '×'));
+    chain.appendChild(el('b', null, row.size_multiple.toFixed(3)));
     chain.appendChild(el('span', 'op', '×'));
     chain.appendChild(el('b', null, row.category_multiple.toFixed(3)));
     chain.appendChild(el('span', 'op', '×'));
@@ -461,7 +515,7 @@
     var formula = panel('The value model', 'Every term comes out of the sealed snapshot. No protocol name is special-cased.');
     var code = el('div', 'formula');
     code.innerHTML =
-      '<b>implied</b> <span class="op">=</span> tvl_usd <span class="op">×</span> category_multiple' +
+      '<b>implied</b> <span class="op">=</span> tvl_usd <span class="op">×</span> size_multiple <span class="op">×</span> category_multiple' +
       ' <span class="op">×</span> growth_multiplier <span class="op">×</span> age_multiplier' +
       ' <span class="op">×</span> launch_odds';
     formula.appendChild(code);
@@ -471,34 +525,40 @@
       '<tbody>' +
       '<tr><td class="name">Median error factor</td><td class="num">' + CAL.held_out.model_error_factor.toFixed(2) + 'x</td><td class="num">' + CAL.held_out.baseline_error_factor.toFixed(2) + 'x</td></tr>' +
       '<tr><td class="name">Rank agreement with the market</td><td class="num">' + CAL.held_out.model_rank_agreement.toFixed(3) + '</td><td class="num">' + CAL.held_out.baseline_rank_agreement.toFixed(3) + '</td></tr>' +
+      '<tr><td class="name">Walk-forward miss, read forward in time</td><td class="num">' + CAL.held_out.walk_forward_error_factor.toFixed(2) + 'x</td><td class="num">' + CAL.held_out.walk_forward_baseline_error_factor.toFixed(2) + 'x</td></tr>' +
       '</tbody>';
     formula.appendChild(test);
     var note = el('div', 'verdict-line');
     note.innerHTML = '';
-    var kept = CAL.terms.filter((t) => t.verdict === 'kept').length;
-    note.appendChild(el('b', null, kept === CAL.terms.length ? 'Kept: ' : 'Dropped: '));
+    var realTerms = CAL.terms.filter(function (term) { return term.term.indexOf('control:') !== 0; });
+    var kept = realTerms.filter(function (term) { return term.verdict === 'kept'; }).length;
+    var controls = CAL.terms.length - realTerms.length;
+    note.appendChild(el('b', null, kept === realTerms.length ? 'Kept: ' : 'Dropped: '));
     note.appendChild(document.createTextNode(
       'the model is fitted on one half of the token peers and tested on the other, twice over, and compared with the naive global median multiple. ' +
-        kept + ' of ' + CAL.terms.length + ' terms survive that test on both error and ranking.'
+        kept + ' of ' + realTerms.length + ' terms survive that test on both tests, and ' + controls + ' placebos are there to show what noise looks like.'
     ));
     formula.appendChild(note);
     host.appendChild(formula);
 
     // The term ledger: every term, what it is worth and what happens without it.
     var ledger = panel(
-      'Terms kept or dropped',
-      'Each term is taken out in turn and the model is refitted without it. A term whose removal lowers the held-out miss earns its place; one whose removal lowers it is not used.',
+      'Every term, and the two tests that keep it',
+      'Each term is taken out in turn and the model is refitted without it, then tested twice: leave-one-out on the token peers, and read forward in time on the peers that came later. The last two rows are placebos: the same fit with a term taken from a hash of the slug, which is noise by construction and must not help.',
     );
     var ledgerTable = el('table');
     ledgerTable.innerHTML =
-      '<thead><tr><th class="name">Term</th><th class="num">With it</th><th class="num">Without it</th><th class="name">Verdict</th></tr></thead>';
+      '<thead><tr><th class="name">Term</th><th class="num">Leave one out</th><th class="num">Walk forward</th><th class="name">Verdict</th></tr></thead>';
     var ledgerBody = el('tbody');
     for (var t = 0; t < CAL.terms.length; t += 1) {
       var term = CAL.terms[t];
       var row = el('tr');
-      row.appendChild(cell(term, term.term, 'name'));
-      row.appendChild(cell(term, 'x' + term.with_error.toFixed(3), 'num'));
-      row.appendChild(cell(term, 'x' + term.without_error.toFixed(3), 'num'));
+      var nameCell = el('td', 'name');
+      nameCell.appendChild(document.createTextNode(term.term));
+      if (term.detail) nameCell.appendChild(el('small', null, term.detail));
+      row.appendChild(nameCell);
+      row.appendChild(cell(term, 'x' + term.loo.toFixed(3), 'num'));
+      row.appendChild(cell(term, 'x' + term.wf.toFixed(3), 'num'));
       row.appendChild(cell(term, term.verdict, 'name ' + (term.verdict === 'kept' ? 'kept' : 'dropped')));
       ledgerBody.appendChild(row);
     }
@@ -507,15 +567,18 @@
     var ledgerNote = el('div', 'verdict-line');
     ledgerNote.appendChild(el('b', null, 'Shrinkage prior ' + CAL.prior_weight + '. '));
     ledgerNote.appendChild(document.createTextNode(
-      'It is chosen on the same two-fold test: the smallest prior whose model still beats the flat multiple on error and on rank agreement at once.'
+      'A term is dropped only when taking it out helps a test by more than a per cent: a term that moves a test by less has moved nothing, and noise is not evidence.'
     ));
     ledger.appendChild(ledgerNote);
     host.appendChild(ledger);
 
     // The category multiples.
-    var cat = panel('Category multiples', 'The median market cap over TVL of the token peers in each category, shrunk toward the global median when a category has few peers.');
+    var cat = panel(
+      'The size curve, and the categories on top of it',
+      'A protocol\u2019s size says what multiple it commands: the curve is fitted on log scales over the token peers, and each category then gets its own adjustment on top, shrunk toward the curve when the category has few peers.'
+    );
     var catTable = el('table');
-    catTable.innerHTML = '<thead><tr><th class="name">Category</th><th class="num">Multiple</th><th class="num">Peers</th><th class="num">Share of board</th></tr></thead>';
+    catTable.innerHTML = '<thead><tr><th class="name">Category</th><th class="num">Adjustment</th><th class="num">Peers</th><th class="num">Share of board</th></tr></thead>';
     var catBody = el('tbody');
     var shown = Math.min(CAL.categories.length, 14);
     for (var i = 0; i < shown; i += 1) {
@@ -526,7 +589,7 @@
       }
       var tr = el('tr');
       tr.appendChild(cell(entry, entry.category, 'name'));
-      tr.appendChild(cell(entry, entry.multiple >= 10 ? entry.multiple.toFixed(1) + 'x' : entry.multiple.toFixed(3) + 'x', 'num'));
+      tr.appendChild(cell(entry, 'x' + entry.multiple.toFixed(3), 'num'));
       tr.appendChild(cell(entry, entry.peers, 'num'));
       var share = ROWS.length ? count / ROWS.length : 0;
       var barCell = el('td', 'num');
@@ -543,6 +606,11 @@
     }
     catTable.appendChild(catBody);
     cat.appendChild(catTable);
+    var curve = el('p', null,
+      'The size curve: a protocol with ten times the TVL commands about ' +
+      Math.pow(10, CAL.size.slope).toFixed(2) + 'x the multiple of one with a tenth of it (slope ' +
+      CAL.size.slope.toFixed(3) + ' on log scales).');
+    cat.appendChild(curve);
     host.appendChild(cat);
 
     // The bucket adjustments.
@@ -567,12 +635,13 @@
     host.appendChild(buckets);
 
     // The launch odds, read off the snapshot.
-    var odds = panel('Where launch odds come from', 'The share of comparable protocols in the snapshot that already record a token, by category, size band and age band.');
+    var odds = panel('Where launch odds come from', 'The share of comparable protocols in the snapshot that already record a token, by age band, size band and growth band.');
     var oddsTable = el('table');
     oddsTable.innerHTML = '<thead><tr><th class="name">Category</th><th class="name">Age</th><th class="name">Size</th><th class="num">Protocols</th><th class="num">With a token</th><th class="num">Share</th></tr></thead>';
     var oddsBody = el('tbody');
-    var shownOdds = Math.min(CAL.odds_cells.length, 12);
-    for (var o = 0; o < shownOdds; o += 1) {
+    var shownOdds = 0;
+    for (var o = 0; o < CAL.odds_cells.length && shownOdds < 14; o += 1) {
+      if (CAL.odds_cells[o].protocols < 12) continue;
       var cellData = CAL.odds_cells[o];
       var tr3 = el('tr');
       tr3.appendChild(cell(cellData, cellData.category, 'name'));
@@ -582,6 +651,7 @@
       tr3.appendChild(cell(cellData, cellData.with_token, 'num'));
       tr3.appendChild(cell(cellData, pct(cellData.share, 0), 'num'));
       oddsBody.appendChild(tr3);
+      shownOdds += 1;
     }
     oddsTable.appendChild(oddsBody);
     odds.appendChild(oddsTable);
@@ -591,15 +661,79 @@
     var acct = D.accounting;
     var coverage = panel('Every protocol accounted for', 'The board is the floor of the snapshot, not all of it, so this is where the rest went.');
     var coverageTable = el('table');
-    coverageTable.innerHTML = '<tbody>' +
-      '<tr><td class="name">On the board</td><td class="num">' + acct.on_board + '</td></tr>' +
-      '<tr><td class="name">Records a token: priced by the market, not by the model</td><td class="num">' + acct.live + '</td></tr>' +
-      '<tr><td class="name">Above the floor, left out: a wrapped, staked or versioned product of one that trades</td><td class="num">' + acct.left_out_above_floor + '</td></tr>' +
-      '<tr><td class="name">Below the floor, left out: outside the early cut</td><td class="num">' + acct.left_out_below_floor + '</td></tr>' +
-      '<tr><td class="name">Total protocols in the snapshot</td><td class="num">' + acct.protocols + '</td></tr>' +
-      '</tbody>';
+    var coverageBody = el('tbody');
+    for (var laneIndex = 0; laneIndex < acct.lanes.length; laneIndex += 1) {
+      var lane = acct.lanes[laneIndex];
+      var laneRow = el('tr');
+      laneRow.appendChild(cell(lane, lane.label + ' — ' + lane.detail, 'name'));
+      laneRow.appendChild(cell(lane, lane.count, 'num'));
+      coverageBody.appendChild(laneRow);
+    }
+    var totalRow = el('tr');
+    totalRow.appendChild(cell(null, 'Total protocols in the snapshot', 'name'));
+    totalRow.appendChild(cell(null, acct.protocols, 'num'));
+    coverageBody.appendChild(totalRow);
+    coverageTable.appendChild(coverageBody);
     coverage.appendChild(coverageTable);
     host.appendChild(coverage);
+
+    // The odds, scored by the Brier rule on the peers' own record.
+    var scored = panel(
+      'The odds, scored',
+      'The Brier rule on the token peers\u2019 own record: for every peer the model\u2019s share of comparables is scored against the one certain thing known about it, and the flat base rate is scored the same way. The lower the score, the better.'
+    );
+    var scoredTable = el('table');
+    scoredTable.innerHTML =
+      '<thead><tr><th class="name">Measure</th><th class="num">The model</th><th class="num">The flat base rate</th></tr></thead>';
+    var scoredBody = el('tbody');
+    var scoreRows = [
+      ['Brier score on the peers\u2019 record', CAL.odds_brier.toFixed(4), CAL.odds_brier_baseline.toFixed(4)],
+      ['Read forward in time', CAL.odds_walk_forward_brier.toFixed(4), CAL.odds_brier_baseline.toFixed(4)]
+    ];
+    for (var sr = 0; sr < scoreRows.length; sr += 1) {
+      var srow = el('tr');
+      srow.appendChild(cell(null, scoreRows[sr][0], 'name'));
+      srow.appendChild(cell(null, scoreRows[sr][1], 'num'));
+      srow.appendChild(cell(null, scoreRows[sr][2], 'num'));
+      scoredBody.appendChild(srow);
+    }
+    for (var ot = 0; ot < CAL.odds_terms.length; ot += 1) {
+      var oddsTerm = CAL.odds_terms[ot];
+      var orow = el('tr');
+      orow.appendChild(cell(oddsTerm, oddsTerm.term, 'name'));
+      orow.appendChild(cell(oddsTerm, oddsTerm.loo.toFixed(4), 'num'));
+      orow.appendChild(cell(oddsTerm, oddsTerm.wf.toFixed(4), 'num'));
+      scoredBody.appendChild(orow);
+    }
+    scoredTable.appendChild(scoredBody);
+    scored.appendChild(scoredTable);
+    scored.appendChild(el('p', null, CAL.odds_scored + ' peers scored. The odds the board uses: ' + Object.keys(CAL.odds_terms_used).filter(function (key) { return CAL.odds_terms_used[key]; }).join(', ') + '.'));
+    host.appendChild(scored);
+
+    // Is the range the board prints honest?
+    var honesty = panel(
+      'Is the printed range honest?',
+      'The model misses the market\u2019s own values by a factor. This asks how often it lands inside that factor, and compares it with the flat multiple judged in the same window.'
+    );
+    var honestyTable = el('table');
+    honestyTable.innerHTML =
+      '<thead><tr><th class="name">Measure</th><th class="num">The model</th><th class="num">The flat multiple</th></tr></thead>';
+    var honestyBody = el('tbody');
+    var honestRows = [
+      ['Inside x' + CAL.honesty.within_factor.toFixed(2) + ' of the market\u2019s own value', Math.round(CAL.honesty.within_share * 100) + '%', Math.round(CAL.honesty.baseline_within_share * 100) + '%'],
+      ['Inside the model\u2019s own interquartile range', Math.round(CAL.honesty.quartile_share * 100) + '%', Math.round(CAL.honesty.baseline_quartile_share * 100) + '%']
+    ];
+    for (var hr = 0; hr < honestRows.length; hr += 1) {
+      var hrow = el('tr');
+      hrow.appendChild(cell(null, honestRows[hr][0], 'name'));
+      hrow.appendChild(cell(null, honestRows[hr][1], 'num'));
+      hrow.appendChild(cell(null, honestRows[hr][2], 'num'));
+      honestyBody.appendChild(hrow);
+    }
+    honestyTable.appendChild(honestyBody);
+    honesty.appendChild(honestyTable);
+    honesty.appendChild(el('p', null, CAL.honesty.peers + ' peers. The window is the model\u2019s own median miss, and the flat multiple is judged in the same window.'));
+    host.appendChild(honesty);
   }
 
   // ---- tabs and controls -------------------------------------------
@@ -678,6 +812,67 @@
       writeHash();
       renderBoard();
     });
+
+    var source = document.getElementById('source');
+    var sources = ['the watchlist', 'below the floor', 'the list leaves it out'];
+    for (var s = 0; s < sources.length; s += 1) {
+      var sourceOption = el('option', null, sources[s]);
+      sourceOption.value = sources[s];
+      source.appendChild(sourceOption);
+    }
+    source.value = state.source;
+    source.addEventListener('change', function () {
+      state.source = source.value;
+      writeHash();
+      renderBoard();
+    });
+
+    document.getElementById('export-csv').addEventListener('click', function () {
+      save('launch-radar.csv', csv(), 'text/csv');
+    });
+    document.getElementById('export-json').addEventListener('click', function () {
+      save('launch-radar.json', JSON.stringify(ROWS, null, 2), 'application/json');
+    });
+  }
+
+  // The board as a CSV: the numbers the page shows, nothing else.
+  function csv() {
+    var head = ['rank', 'slug', 'name', 'category', 'tvl_usd', 'change_7d', 'age_days', 'implied_value_usd', 'value_if_lists_usd', 'launch_odds', 'net_usd', 'net_per_hour_usd', 'source'];
+    var lines = [head.join(',')];
+    for (var i = 0; i < ROWS.length; i += 1) {
+      var row = ROWS[i];
+      lines.push([
+        row.rank,
+        row.slug,
+        '\"' + row.name.replace(/"/g, '\"') + '\"',
+        '\"' + (row.category || '') + '\"',
+        row.tvl_usd,
+        row.change_7d === null ? '' : row.change_7d,
+        row.age_days === null ? '' : row.age_days,
+        row.implied_value_usd,
+        row.value_if_lists_usd,
+        row.launch_odds,
+        row.net_usd,
+        row.net_per_hour_usd,
+        '\"' + row.source + '\"'
+      ].join(','));
+    }
+    return lines.join('\n');
+  }
+
+  // A file the browser writes out; nothing leaves the page.
+  function save(name, text, type) {
+    var blob = new Blob([text], { type: type });
+    var url = URL.createObjectURL(blob);
+    var link = el('a');
+    link.href = url;
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(function () {
+      URL.revokeObjectURL(url);
+    }, 0);
   }
 
   function bindScrim() {
@@ -703,6 +898,8 @@
   readHash();
   renderMeta();
   renderProof();
+  renderAccounting();
+  renderChecks();
   setupControls();
   renderTabs();
   bindSortHeaders();

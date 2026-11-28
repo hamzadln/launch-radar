@@ -17,6 +17,17 @@
 
 <dl class="proof" id="proof" aria-label="The board's evidence at a glance"></dl>
 
+<section class="band" aria-label="How the snapshot's protocols are accounted for">
+  <div class="band-head">
+    <h2 class="section-title">Every one of the <span id="acct-total">758</span> protocols, accounted for</h2>
+    <p class="band-note" id="acct-note"></p>
+  </div>
+  <div class="accounting" id="accounting" role="img" aria-label="The board's lanes over the snapshot's protocols"></div>
+  <ul class="lanes" id="lanes"></ul>
+</section>
+
+<ul class="checks" id="checks" aria-label="The board's own checks"></ul>
+
 <nav class="tabs" id="tabs" role="tablist">
   <button class="tab is-active" role="tab" data-view="board">Pre-token board<span class="count" id="c-board"></span></button>
   <button class="tab" role="tab" data-view="live">Already trading<span class="count" id="c-live"></span></button>
@@ -33,11 +44,19 @@
         <select id="category" aria-label="Filter by category"><option value="">every category</option></select>
         <span class="caret">▼</span>
       </label>
+      <label class="field">
+        <select id="source" aria-label="Filter by where the protocol comes from"><option value="">every protocol</option></select>
+        <span class="caret">▼</span>
+      </label>
       <label class="check">
         <input type="checkbox" id="watchlistOnly">
         <span>Watchlist only</span>
       </label>
       <p class="controls-note" id="count"></p>
+      <div class="exports">
+        <button type="button" class="ghost" id="export-csv">CSV</button>
+        <button type="button" class="ghost" id="export-json">JSON</button>
+      </div>
     </div>
     <div class="table-wrap">
       <table class="board" id="board">
@@ -51,6 +70,7 @@
             <th class="num col-chg" data-sort="change_7d">7-day</th>
             <th class="num col-age" data-sort="age_days">Run for</th>
             <th class="num col-odds" data-sort="launch_odds">Odds</th>
+            <th class="num col-rate" data-sort="net_per_hour_usd">Net/hour</th>
             <th class="col-verdict" data-sort="verdict">Verdict</th>
           </tr>
         </thead>
@@ -58,9 +78,10 @@
       </table>
     </div>
     <p class="legend">
-      Implied value is this page's own arithmetic: TVL &times; the category multiple &times; the growth
-      adjustment &times; the age adjustment, then &times; the launch odds read off the snapshot's own
-      comparable protocols. A rule down the left edge marks the 40 protocols on the watchlist.
+      Implied value is this page's own arithmetic: TVL &times; the size curve &times; the category's own
+      adjustment &times; the growth adjustment &times; the age adjustment, then &times; the launch odds read
+      off the snapshot's own comparable protocols. A rule down the left edge marks the 40 protocols on the
+      watchlist. Net/hour is what the position is worth once the days are counted.
     </p>
   </section>
 

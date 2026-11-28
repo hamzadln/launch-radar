@@ -12,6 +12,7 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../token-radar-01-kit/input/snapshot.json
 
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,7 +43,9 @@ if (!existsSync(inputFile)) {
 const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
-const { board, radar } = buildRadar(snapshot);
+// The program's own checksum, so a reader can tell which program wrote the board.
+const checksum = createHash('sha256').update(readFileSync(join(here, 'main.ts'))).digest('hex');
+const { board, radar } = buildRadar(snapshot, undefined, checksum);
 const issue = boardIssue(board, snapshot);
 if (issue !== null) {
   process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
@@ -87,5 +90,6 @@ writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEX
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
     `token radar: the model fitted ${radar.calibration.peer_count} token peers; over two folds its median error factor is ${radar.calibration.held_out.model_error_factor.toFixed(2)} against ${radar.calibration.held_out.baseline_error_factor.toFixed(2)} for a flat multiple, and it ranks the peers' own values at ${radar.calibration.held_out.model_rank_agreement.toFixed(3)} against ${radar.calibration.held_out.baseline_rank_agreement.toFixed(3)}\n` +
+    `token radar: the board's own checks: ${radar.checks.map((check) => `${check.name} ${check.ok ? 'pass' : 'FAIL'}`).join(', ')}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')}, ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
 );
